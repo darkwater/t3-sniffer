@@ -1,0 +1,562 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1115">
+<title>t3-sniffer</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --line: #262b36; --text: #e6e8ee; --dim: #8a93a6;
+    --accent: #4cc2ff; --ok: #4ade80; --bad: #f87171; --warn: #fbbf24;
+    --live: #4cc2ff; --peak: #fbbf24;
+    font: 15px/1.4 -apple-system, system-ui, sans-serif;
+    color-scheme: dark;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #f4f5f8; --panel: #ffffff; --line: #dde1e8; --text: #151820; --dim: #5d6576;
+      --accent: #0277bd; --ok: #15803d; --bad: #b91c1c; --warn: #b45309;
+      --live: #0277bd; --peak: #c2410c;
+      color-scheme: light;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+  }
+  header {
+    position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 10px;
+    padding: 10px 16px; background: var(--bg); border-bottom: 1px solid var(--line);
+  }
+  header h1 { font-size: 17px; margin: 0; flex: 1; }
+  #dot { width: 10px; height: 10px; border-radius: 50%; background: var(--dim); }
+  #dot.on { background: var(--ok); }
+  #dot.busy { background: var(--warn); }
+  main { padding: 12px 16px 40px; display: grid; gap: 12px; max-width: 900px; margin: 0 auto; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin: 0 0 8px; }
+  button, input, select {
+    font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line);
+    border-radius: 8px; padding: 8px 12px; min-height: 40px;
+  }
+  button { cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  button:disabled { opacity: .5; }
+  input { width: 100%; min-width: 0; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .row > * { flex: 1 1 0; }
+  .row > button { flex: 0 0 auto; }
+  .tabs { display: flex; gap: 4px; background: var(--bg); padding: 4px; border-radius: 10px; margin-bottom: 10px; }
+  .tabs button { flex: 1; border: 0; background: none; min-height: 34px; padding: 4px; }
+  .tabs button.on { background: var(--panel); box-shadow: 0 0 0 1px var(--line); font-weight: 600; }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+  .chips button { min-height: 32px; padding: 4px 10px; font-size: 13px; border-radius: 16px; }
+  label { font-size: 12px; color: var(--dim); display: grid; gap: 2px; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+  #mode { color: var(--dim); font-size: 13px; margin-top: 8px; }
+  canvas { display: block; width: 100%; touch-action: none; }
+  #spectrum { height: 180px; }
+  #waterfall { height: 220px; margin-top: 4px; image-rendering: pixelated; }
+  #marker { font-size: 13px; min-height: 20px; margin-top: 6px; display: flex; gap: 8px; align-items: center; }
+  #marker span { flex: 1; }
+  #marker button { min-height: 32px; padding: 4px 10px; font-size: 13px; }
+  .list { display: grid; gap: 8px; max-height: 70vh; overflow-y: auto; }
+  .item { border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
+  .item .head { font-size: 13px; display: flex; gap: 8px; flex-wrap: wrap; }
+  .item .head b { font-weight: 600; }
+  .item canvas { height: 40px; margin-top: 6px; }
+  .item .frames { margin-top: 6px; display: grid; gap: 2px; overflow-x: auto; white-space: nowrap; }
+  .ok { color: var(--ok); } .bad { color: var(--bad); } .dim { color: var(--dim); }
+  #log { max-height: 40vh; overflow-y: auto; white-space: pre-wrap; word-break: break-all; }
+  #empty { color: var(--dim); text-align: center; padding: 24px 8px; }
+  details summary { cursor: pointer; color: var(--dim); font-size: 13px; margin-top: 8px; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <div id="dot"></div>
+  <h1>t3-sniffer</h1>
+  <button id="connect" class="primary">Connect</button>
+</header>
+
+<main>
+  <div id="empty">
+    <p>Connect to the sniffer over Bluetooth.</p>
+    <p class="dim" id="support"></p>
+  </div>
+
+  <section id="controls" class="hidden">
+    <div class="tabs" id="tabs">
+      <button data-tab="sweep" class="on">Sweep</button>
+      <button data-tab="raw">Raw</button>
+      <button data-tab="iohome">io-home</button>
+    </div>
+    <div data-pane="sweep" class="row">
+      <label>From MHz<input id="sw-from" inputmode="decimal" value="863"></label>
+      <label>To MHz<input id="sw-to" inputmode="decimal" value="870"></label>
+      <button id="sw-go" class="primary">Sweep</button>
+    </div>
+    <div data-pane="raw" class="hidden">
+      <div class="row">
+        <label>MHz<input id="raw-freq" inputmode="decimal" value="868.455"></label>
+        <label>Mod<select id="raw-mod"><option>fsk</option><option>ook</option></select></label>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <label>BW kHz<input id="raw-bw" inputmode="numeric" value="100"></label>
+        <label>Threshold dBm<input id="raw-thr" inputmode="numeric" placeholder="auto"></label>
+        <button id="raw-go" class="primary">Capture</button>
+      </div>
+    </div>
+    <div data-pane="iohome" class="row hidden">
+      <span class="dim">io-homecontrol 1W frames on 868.95 MHz</span>
+      <button id="io-go" class="primary">Listen</button>
+    </div>
+    <div class="chips" id="presets">
+      <button data-cmd="sweep 863 870">868 band</button>
+      <button data-cmd="sweep 868 869">868–869</button>
+      <button data-cmd="sweep 869.3 869.8">869.4–869.65</button>
+      <button data-cmd="sweep 830 960">830–960 wide</button>
+      <button data-cmd="raw 868.455 fsk 100">Buva</button>
+      <button data-cmd="raw 868.3 fsk 100">868.3 FSK</button>
+      <button data-cmd="raw 868.35 ook 50">FS20 OOK</button>
+      <button data-cmd="iohome">io-homecontrol</button>
+    </div>
+    <details>
+      <summary>Command line</summary>
+      <div class="row" style="margin-top:8px">
+        <input id="cmd" class="mono" placeholder="sweep 863 870" autocapitalize="off" autocorrect="off" spellcheck="false">
+        <button id="cmd-go">Send</button>
+      </div>
+    </details>
+    <div id="mode"></div>
+  </section>
+
+  <section id="spec-panel" class="hidden">
+    <h2>Spectrum</h2>
+    <canvas id="spectrum"></canvas>
+    <canvas id="waterfall"></canvas>
+    <div id="marker"><span class="dim">Tap the spectrum to inspect a frequency.</span></div>
+    <div class="row" style="margin-top:6px">
+      <button id="peak-reset">Reset peak</button>
+      <button id="wf-clear">Clear waterfall</button>
+    </div>
+  </section>
+
+  <section id="cap-panel" class="hidden">
+    <h2>Captures <span id="cap-count" class="dim"></span></h2>
+    <div class="list" id="captures"></div>
+  </section>
+
+  <section id="frame-panel" class="hidden">
+    <h2>Frames <span id="frame-count" class="dim"></span></h2>
+    <div class="list mono" id="frames"></div>
+  </section>
+
+  <section id="log-panel" class="hidden">
+    <h2>Log</h2>
+    <div id="log" class="mono"></div>
+  </section>
+</main>
+
+<script type="module">
+import { SERVICE, COMMAND, EVENTS, Reassembler } from "./protocol.js";
+import { decode as decodeBuva, describe as describeBuva } from "./buva.js";
+
+const $ = (id) => document.getElementById(id);
+const DBM = [-125, -35]; // same scale as the OLED
+const MAX_CAPTURES = 40, MAX_FRAMES = 200, MAX_LOG = 300, WATERFALL_ROWS = 220;
+
+// ---------------------------------------------------------------- connection
+
+let device = null, commandChar = null, wantConnected = false;
+const reassembler = new Reassembler();
+
+if (!navigator.bluetooth) {
+  $("support").textContent =
+    "This browser has no Web Bluetooth. On iPhone, open this page in the Bluefy app.";
+  $("connect").disabled = true;
+}
+
+function setStatus(state) {
+  $("dot").className = state === "on" ? "on" : state === "busy" ? "busy" : "";
+  $("connect").textContent = state === "on" ? "Disconnect" : state === "busy" ? "Connecting…" : "Connect";
+  $("connect").classList.toggle("primary", state !== "on");
+  $("connect").disabled = state === "busy" || !navigator.bluetooth;
+}
+
+$("connect").onclick = async () => {
+  if (device?.gatt.connected) {
+    wantConnected = false;
+    device.gatt.disconnect();
+    return;
+  }
+  try {
+    device = await navigator.bluetooth.requestDevice({
+      filters: [{ services: [SERVICE] }, { name: "t3-sniffer" }],
+      optionalServices: [SERVICE],
+    });
+    device.addEventListener("gattserverdisconnected", onDisconnected);
+    wantConnected = true;
+    await connect();
+  } catch (e) {
+    if (e.name !== "NotFoundError") logLine(`connect: ${e.message}`);
+    setStatus("off");
+  }
+};
+
+async function connect() {
+  setStatus("busy");
+  const server = await device.gatt.connect();
+  const service = await server.getPrimaryService(SERVICE);
+  commandChar = await service.getCharacteristic(COMMAND);
+  const events = await service.getCharacteristic(EVENTS);
+  reassembler.reset();
+  events.addEventListener("characteristicvaluechanged", (e) => {
+    const v = e.target.value;
+    for (const msg of reassembler.push(new Uint8Array(v.buffer, v.byteOffset, v.byteLength))) handle(msg);
+  });
+  await events.startNotifications();
+  setStatus("on");
+  $("empty").classList.add("hidden");
+  $("controls").classList.remove("hidden");
+  $("log-panel").classList.remove("hidden");
+}
+
+async function onDisconnected() {
+  setStatus("off");
+  commandChar = null;
+  for (let attempt = 0; wantConnected && attempt < 5; attempt++) {
+    logLine("disconnected, reconnecting…");
+    try {
+      await connect();
+      return;
+    } catch {
+      await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+    }
+  }
+  setStatus("off");
+}
+
+async function send(command) {
+  if (!commandChar) return;
+  const bytes = new TextEncoder().encode(command);
+  try {
+    if (commandChar.writeValueWithResponse) await commandChar.writeValueWithResponse(bytes);
+    else await commandChar.writeValue(bytes);
+  } catch (e) {
+    logLine(`send: ${e.message}`);
+  }
+}
+
+// ---------------------------------------------------------------- messages
+
+function handle(msg) {
+  switch (msg.type) {
+    case "log": return logLine(msg.text);
+    case "mode": return onMode(msg.command);
+    case "spectrum": return onSpectrum(msg);
+    case "capture": return onCapture(msg);
+    case "frame": return onFrame(msg);
+  }
+}
+
+function logLine(text) {
+  const log = $("log");
+  const atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 4;
+  log.append(text.trimStart() + "\n");
+  while (log.childNodes.length > MAX_LOG) log.firstChild.remove();
+  if (atBottom) log.scrollTop = log.scrollHeight;
+}
+
+let currentMode = "";
+
+function onMode(command) {
+  currentMode = command;
+  $("mode").textContent = `Running: ${command}`;
+  const [kind, ...args] = command.split(/\s+/);
+  showTab(kind);
+  $("spec-panel").classList.toggle("hidden", kind !== "sweep");
+  $("cap-panel").classList.toggle("hidden", kind !== "raw");
+  $("frame-panel").classList.toggle("hidden", kind !== "iohome");
+  if (kind === "sweep") {
+    [$("sw-from").value, $("sw-to").value] = args;
+    resetSpectrum();
+  } else if (kind === "raw") {
+    $("raw-freq").value = args[0];
+    $("raw-mod").value = args[1];
+    $("raw-bw").value = args[2];
+    $("raw-thr").value = args[3] ?? "";
+    $("captures").replaceChildren();
+    captureCount = 0;
+    $("cap-count").textContent = "";
+  }
+  try { localStorage.setItem("t3-sniffer.mode", command); } catch {}
+}
+
+// ---------------------------------------------------------------- controls
+
+function showTab(name) {
+  for (const b of $("tabs").children) b.classList.toggle("on", b.dataset.tab === name);
+  for (const p of document.querySelectorAll("[data-pane]")) p.classList.toggle("hidden", p.dataset.pane !== name);
+}
+
+$("tabs").onclick = (e) => { if (e.target.dataset.tab) showTab(e.target.dataset.tab); };
+$("presets").onclick = (e) => { if (e.target.dataset.cmd) send(e.target.dataset.cmd); };
+$("sw-go").onclick = () => send(`sweep ${$("sw-from").value.trim()} ${$("sw-to").value.trim()}`);
+$("raw-go").onclick = () => {
+  const thr = $("raw-thr").value.trim();
+  const t = thr ? ` ${thr.startsWith("-") ? thr : "-" + thr}` : "";
+  send(`raw ${$("raw-freq").value.trim()} ${$("raw-mod").value} ${$("raw-bw").value.trim()}${t}`);
+};
+$("io-go").onclick = () => send("iohome");
+$("cmd-go").onclick = () => send($("cmd").value.trim());
+$("cmd").onkeydown = (e) => { if (e.key === "Enter") $("cmd-go").click(); };
+
+// ---------------------------------------------------------------- spectrum
+
+let spec = null; // {fromHz, toHz, live, peak}
+let marker = null; // bin index
+
+function resetSpectrum() {
+  spec = null;
+  marker = null;
+  wfRows = 0;
+  const wf = $("waterfall");
+  wf.getContext("2d").clearRect(0, 0, wf.width, wf.height);
+  $("marker").innerHTML = '<span class="dim">Tap the spectrum to inspect a frequency.</span>';
+}
+
+$("peak-reset").onclick = () => { if (spec) spec.peak = Int8Array.from(spec.live); drawSpectrum(); };
+$("wf-clear").onclick = () => { const wf = $("waterfall"); wf.getContext("2d").clearRect(0, 0, wf.width, wf.height); };
+
+function onSpectrum(m) {
+  if (!spec || spec.fromHz !== m.fromHz || spec.toHz !== m.toHz || spec.live.length !== m.live.length) {
+    spec = { fromHz: m.fromHz, toHz: m.toHz, live: m.live, peak: Int8Array.from(m.live) };
+  } else {
+    spec.live = m.live;
+    for (let i = 0; i < m.live.length; i++) spec.peak[i] = Math.max(spec.peak[i], m.live[i]);
+  }
+  drawSpectrum();
+  drawWaterfallRow(m.live);
+  if (marker !== null) showMarker();
+}
+
+function binHz(bin) {
+  const w = (spec.toHz - spec.fromHz) / spec.live.length;
+  return spec.fromHz + w * bin + w / 2;
+}
+
+const mhz = (hz, digits = 3) => (hz / 1e6).toFixed(digits);
+
+function fit(canvas) {
+  const dpr = window.devicePixelRatio || 1;
+  const w = Math.round(canvas.clientWidth * dpr), h = Math.round(canvas.clientHeight * dpr);
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  return dpr;
+}
+
+function css(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+
+function drawSpectrum() {
+  const c = $("spectrum");
+  const dpr = fit(c);
+  const g = c.getContext("2d");
+  const W = c.width, H = c.height;
+  g.clearRect(0, 0, W, H);
+  if (!spec) return;
+  const n = spec.live.length;
+  const x = (i) => (i / n) * W;
+  const y = (dbm) => H - ((Math.min(Math.max(dbm, DBM[0]), DBM[1]) - DBM[0]) / (DBM[1] - DBM[0])) * H;
+
+  g.font = `${10 * dpr}px ui-monospace, monospace`;
+  g.fillStyle = css("--dim");
+  g.strokeStyle = css("--line");
+  g.lineWidth = 1;
+  for (let dbm = -120; dbm <= -40; dbm += 20) {
+    g.beginPath(); g.moveTo(0, y(dbm)); g.lineTo(W, y(dbm)); g.stroke();
+    g.fillText(`${dbm}`, 2 * dpr, y(dbm) - 2 * dpr);
+  }
+  const ticks = 4;
+  for (let t = 0; t <= ticks; t++) {
+    const hz = spec.fromHz + ((spec.toHz - spec.fromHz) * t) / ticks;
+    const label = mhz(hz, spec.toHz - spec.fromHz < 5e6 ? 2 : 1);
+    const tx = Math.min(Math.max((t / ticks) * W - g.measureText(label).width / 2, 0), W - g.measureText(label).width);
+    g.fillText(label, tx, H - 2 * dpr);
+  }
+
+  const bw = W / n;
+  g.fillStyle = css("--live");
+  g.globalAlpha = 0.85;
+  for (let i = 0; i < n; i++) g.fillRect(x(i), y(spec.live[i]), Math.max(bw - 0.5, 1), H - y(spec.live[i]));
+  g.globalAlpha = 1;
+  g.strokeStyle = css("--peak");
+  g.lineWidth = 1.5 * dpr;
+  g.beginPath();
+  for (let i = 0; i < n; i++) {
+    const px = x(i) + bw / 2, py = y(spec.peak[i]);
+    i ? g.lineTo(px, py) : g.moveTo(px, py);
+  }
+  g.stroke();
+
+  if (marker !== null) {
+    g.strokeStyle = css("--text");
+    g.lineWidth = dpr;
+    g.setLineDash([4 * dpr, 3 * dpr]);
+    g.beginPath(); g.moveTo(x(marker) + bw / 2, 0); g.lineTo(x(marker) + bw / 2, H); g.stroke();
+    g.setLineDash([]);
+  }
+}
+
+// Waterfall: newest row on top; rows are spectrum bins scaled to the canvas width.
+let wfRows = 0;
+function drawWaterfallRow(live) {
+  const c = $("waterfall");
+  fit(c);
+  const g = c.getContext("2d");
+  const W = c.width, H = c.height;
+  const rowH = Math.max(1, Math.round(H / WATERFALL_ROWS));
+  g.drawImage(c, 0, 0, W, H - rowH, 0, rowH, W, H - rowH);
+  const n = live.length;
+  for (let i = 0; i < n; i++) {
+    g.fillStyle = color((live[i] - DBM[0]) / (DBM[1] - DBM[0]));
+    const x0 = Math.floor((i / n) * W), x1 = Math.floor(((i + 1) / n) * W);
+    g.fillRect(x0, 0, Math.max(x1 - x0, 1), rowH);
+  }
+  wfRows++;
+}
+
+// Dark blue → purple → orange → yellow, perceptually ordered; the floor stays near black.
+const STOPS = [[0, [8, 10, 30]], [0.25, [32, 30, 110]], [0.45, [120, 40, 140]], [0.65, [220, 80, 70]], [0.85, [250, 170, 40]], [1, [255, 250, 180]]];
+function color(t) {
+  t = Math.min(Math.max(t, 0), 1);
+  // Stretch the useful part: the noise floor sits around 0.2 of the dBm range.
+  t = Math.min(Math.max((t - 0.15) / 0.65, 0), 1);
+  for (let i = 1; i < STOPS.length; i++) {
+    if (t <= STOPS[i][0]) {
+      const [t0, c0] = STOPS[i - 1], [t1, c1] = STOPS[i];
+      const f = (t - t0) / (t1 - t0);
+      return `rgb(${c0.map((v, k) => Math.round(v + (c1[k] - v) * f)).join(",")})`;
+    }
+  }
+  return "rgb(255,250,180)";
+}
+
+function pickBin(e) {
+  if (!spec) return;
+  const r = e.currentTarget.getBoundingClientRect();
+  const x = (e.touches ? e.touches[0].clientX : e.clientX) - r.left;
+  marker = Math.min(spec.live.length - 1, Math.max(0, Math.floor((x / r.width) * spec.live.length)));
+  showMarker();
+  drawSpectrum();
+}
+for (const id of ["spectrum", "waterfall"]) {
+  $(id).addEventListener("pointerdown", pickBin);
+  $(id).addEventListener("pointermove", (e) => { if (e.buttons) pickBin(e); });
+}
+
+function showMarker() {
+  const hz = binHz(marker);
+  const el = $("marker");
+  el.innerHTML = "";
+  const span = document.createElement("span");
+  span.className = "mono";
+  span.textContent = `${mhz(hz)} MHz  live ${spec.live[marker]}  peak ${spec.peak[marker]} dBm`;
+  const zoom = document.createElement("button");
+  zoom.textContent = "Zoom";
+  const span2 = Math.max((spec.toHz - spec.fromHz) / 8, 256e3);
+  zoom.onclick = () => send(`sweep ${mhz(hz - span2 / 2)} ${mhz(hz + span2 / 2)}`);
+  const cap = document.createElement("button");
+  cap.textContent = "Capture here";
+  cap.onclick = () => send(`raw ${mhz(hz)} fsk 100`);
+  el.append(span, zoom, cap);
+}
+
+// ---------------------------------------------------------------- captures
+
+let captureCount = 0;
+
+function onCapture(c) {
+  captureCount++;
+  $("cap-count").textContent = `(${captureCount})`;
+  const item = document.createElement("div");
+  item.className = "item";
+  const head = document.createElement("div");
+  head.className = "head mono";
+  const baud = c.symbolUs ? `${c.symbolUs} µs/sym (~${Math.round(1e6 / c.symbolUs / 1000)} kBd)` : "too short";
+  head.innerHTML = `<b>#${c.count}</b><span>${(c.timeMs / 1000).toFixed(1)} s</span><span>${c.rssi} dBm</span>` +
+    `<span>${c.pulses.length} pulses / ${(c.durationUs / 1000).toFixed(1)} ms</span><span class="dim">${baud}</span>` +
+    (c.end ? `<span class="bad">${c.end}</span>` : "");
+  item.append(head);
+
+  const canvas = document.createElement("canvas");
+  item.append(canvas);
+
+  const buva = decodeBuva(c.pulses, c.firstLevel);
+  if (buva.length) {
+    const box = document.createElement("div");
+    box.className = "frames mono";
+    for (const f of buva) {
+      const line = document.createElement("div");
+      const hex = f.data.map((b) => b.toString(16).padStart(2, "0")).join(" ");
+      line.innerHTML = `<span class="${f.check === "ok" ? "ok" : f.check === "BAD" ? "bad" : "dim"}">${f.check}</span> ${hex} <b>${describeBuva(f)}</b>`;
+      box.append(line);
+    }
+    item.append(box);
+  }
+
+  const list = $("captures");
+  list.prepend(item);
+  while (list.children.length > MAX_CAPTURES) list.lastChild.remove();
+  requestAnimationFrame(() => drawPulses(canvas, c));
+}
+
+/** The demodulated signal over the whole capture, one pixel column per slice of time. */
+function drawPulses(canvas, c) {
+  const dpr = fit(canvas);
+  const g = canvas.getContext("2d");
+  const W = canvas.width, H = canvas.height;
+  const total = c.pulses.reduce((a, b) => a + b, 0) || 1;
+  g.strokeStyle = css("--accent");
+  g.lineWidth = dpr;
+  g.beginPath();
+  let t = 0, level = c.firstLevel;
+  const yHi = 4 * dpr, yLo = H - 4 * dpr;
+  g.moveTo(0, level ? yHi : yLo);
+  for (const us of c.pulses) {
+    t += us;
+    const x = (t / total) * W;
+    g.lineTo(x, level ? yHi : yLo);
+    level = !level;
+    g.lineTo(x, level ? yHi : yLo);
+  }
+  g.stroke();
+}
+
+// ---------------------------------------------------------------- io-homecontrol frames
+
+let frameCount = 0;
+
+function onFrame(f) {
+  frameCount++;
+  $("frame-count").textContent = `(${frameCount})`;
+  const b = Array.from(f.bytes, (x) => x.toString(16).padStart(2, "0"));
+  const line = document.createElement("div");
+  line.className = "item";
+  if (b.length >= 17) {
+    const cmd = b[8], data = b.slice(9, b.length - 8).join(""), seq = b.slice(-8, -6).join(""), mac = b.slice(-6).join("");
+    line.textContent = `#${f.count} ${(f.timeMs / 1000).toFixed(1)}s  ${b.slice(5, 8).join("")} → ${b.slice(2, 5).join("")}  cmd ${cmd} ${data}  seq ${seq}  mac ${mac}`;
+  } else {
+    line.textContent = `#${f.count} ${(f.timeMs / 1000).toFixed(1)}s  ${b.join(" ")}`;
+  }
+  const list = $("frames");
+  list.prepend(line);
+  while (list.children.length > MAX_FRAMES) list.lastChild.remove();
+}
+
+window.addEventListener("resize", () => drawSpectrum());
+</script>
+</body>
+</html>

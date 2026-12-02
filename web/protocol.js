@@ -1,0 +1,90 @@
+// The sniffer's BLE protocol; see firmware/sniffer/src/link.rs for the authoritative description.
+
+export const SERVICE = "a523ce9b-1af4-4038-a1af-2c44469fac3e";
+export const COMMAND = "a523ce9b-1af4-4038-a1af-2c44469fac3f";
+export const EVENTS = "a523ce9b-1af4-4038-a1af-2c44469fac40";
+
+const END = ["", "buffer full", "timed out"];
+
+/** Reassembles messages from notifications: each message is `len: u16 | kind: u8 | payload` and
+ * starts at a notification boundary, possibly spanning several. */
+export class Reassembler {
+  constructor() {
+    this.reset();
+  }
+
+  reset() {
+    this.buf = null;
+    this.have = 0;
+  }
+
+  /** Feeds one notification's bytes; returns the messages it completed. */
+  push(bytes) {
+    const out = [];
+    let pos = 0;
+    while (pos < bytes.length) {
+      if (!this.buf) {
+        if (bytes.length - pos < 3) break; // can't happen with a sane MTU; drop
+        const len = bytes[pos] | (bytes[pos + 1] << 8);
+        this.buf = new Uint8Array(len);
+        this.have = 0;
+        pos += 2;
+      }
+      const take = Math.min(this.buf.length - this.have, bytes.length - pos);
+      this.buf.set(bytes.subarray(pos, pos + take), this.have);
+      this.have += take;
+      pos += take;
+      if (this.have === this.buf.length) {
+        const msg = parse(this.buf);
+        if (msg) out.push(msg);
+        this.buf = null;
+      }
+    }
+    return out;
+  }
+}
+
+const text = new TextDecoder();
+
+/** One message (kind byte + payload) → an object, or null for unknown kinds. */
+export function parse(m) {
+  const v = new DataView(m.buffer, m.byteOffset, m.byteLength);
+  const body = m.subarray(1);
+  switch (m[0]) {
+    case 0x01:
+      return { type: "log", text: text.decode(body) };
+    case 0x02:
+      return { type: "mode", command: text.decode(body) };
+    case 0x10: {
+      const fromHz = v.getUint32(1, true);
+      const toHz = v.getUint32(5, true);
+      const live = new Int8Array(m.buffer, m.byteOffset + 9, m.byteLength - 9).slice();
+      return { type: "spectrum", fromHz, toHz, live };
+    }
+    case 0x11: {
+      const n = (m.byteLength - 25) >> 1;
+      const pulses = new Uint16Array(n);
+      for (let i = 0; i < n; i++) pulses[i] = v.getUint16(25 + 2 * i, true);
+      return {
+        type: "capture",
+        timeMs: v.getUint32(1, true),
+        count: v.getUint32(5, true),
+        rssi: v.getInt16(9, true),
+        durationUs: v.getUint32(11, true),
+        end: END[m[15]] ?? `end ${m[15]}`,
+        firstLevel: m[16] !== 0,
+        symbolUs: v.getUint32(17, true),
+        pulses,
+      };
+    }
+    case 0x12:
+      return {
+        type: "frame",
+        timeMs: v.getUint32(1, true),
+        count: v.getUint32(5, true),
+        bytes: m.slice(9),
+      };
+    default:
+      return null;
+  }
+}

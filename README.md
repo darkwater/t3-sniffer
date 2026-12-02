@@ -1,6 +1,6 @@
 # t3-sniffer
 
-A general sub-GHz receiver (868 MHz band, FSK/OOK, LoRa planned) on a LilyGO T3 LoRa32 V1.6.1, plus host-side tools for decoding what it captures. Receive only.
+A general sub-GHz receiver (868 MHz band, FSK/OOK, LoRa planned) on a LilyGO T3 LoRa32 V1.6.1, with a phone UI over Bluetooth LE and host-side tools for decoding what it captures. Receive only on 868 MHz; BLE is the only transmitter.
 
 Started from the sniffer in `esp-somfy` (as of `e4a3090`).
 
@@ -11,7 +11,10 @@ Started from the sniffer in `esp-somfy` (as of `e4a3090`).
 | `screen/` | what the OLED shows: `Screen` (the whole display state) and how it's drawn; previews in the terminal (kitty graphics) |
 | `firmware/` | ESP32 firmware workspace |
 | `firmware/t3/` | T3 board support: `board`, `sx1276` (radio, FSK/OOK, io-homecontrol or continuous mode), `display`, `console` (serial line input) |
-| `firmware/sniffer/` | the receiver, modes picked on the serial console: `sweep` (RSSI across a range, peak hold on the OLED), `raw` (demodulated pulse timings on an RSSI trigger, symbol rate guess), `iohome` (io-homecontrol 1W frames) |
+| `firmware/sniffer/` | the receiver, modes picked on the serial console or over BLE (`ble`, `link`): `sweep` (RSSI across a range, peak hold on the OLED), `raw` (demodulated pulse timings on an RSSI trigger, symbol rate guess), `iohome` (io-homecontrol 1W frames) |
+| `firmware/ld/` | `esp32-bt-rom.x`: ESP32 ROM symbols the BT controller needs that esp-rom-sys 0.1.5 lacks |
+| `web/` | the phone UI: `index.html` (Web Bluetooth, for Bluefy on iOS), `protocol.js` (BLE message stream), `buva.js` (Buva decoder, port of `tools/buva`) |
+| `docs/protocols.md` | survey of what's on 863–870 MHz in NL and how to receive each |
 | `captures/` | local, uncommitted sniffer logs |
 | `tools/console.py` | talk to the serial console without resetting the board, e.g. to log a capture |
 | `tools/buva/` | host-side decoding of `raw` captures: `frames.py` (pulses → bits), `decode.py` (frames + CRC check), `crcsearch.py` |
@@ -26,6 +29,15 @@ There are two workspaces: the host one at the root (`screen`) and `firmware/`, w
 - The boards are ESP32 rev v1.1; `firmware/.cargo/config.toml` sets `ESP_HAL_CONFIG_MIN_CHIP_REVISION="100"`.
 - rust-analyzer: the `esp` toolchain ships none; use nightly's (`rustup which --toolchain nightly rust-analyzer`).
 - Opening the serial port normally resets the board (auto-reset circuit); `tools/console.py` avoids that.
+
+## Phone UI (BLE)
+
+The sniffer advertises as `t3-sniffer`. `web/index.html` connects with Web Bluetooth: on iPhone that means the Bluefy browser (Safari has no Web Bluetooth). It shows the sweep as spectrum + waterfall (tap a frequency to zoom or capture there), raw captures with their waveform and live Buva decoding, io-homecontrol frames, and the log.
+
+- GATT service `a523ce9b-1af4-4038-a1af-2c44469fac3e`: `…ac3f` command (write: a console command line), `…ac40` events (notify: the message stream described in `firmware/sniffer/src/link.rs`).
+- Web Bluetooth needs a secure context, so the page has to be served over HTTPS (or `localhost`).
+- Testing without a phone: `bluetoothctl`, `menu gatt`, `select-attribute …ac40`, `notify on`.
+- `node web/test-buva.mjs captures/buva/x.log | diff - <(python3 tools/buva/decode.py captures/buva/x.log)` checks the JS decoder against the Python one.
 
 ## Sniffer commands
 
