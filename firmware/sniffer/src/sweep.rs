@@ -1,0 +1,137 @@
+//! RSSI sweep: steps the receiver across a range in one bin per display column and reads the
+//! RSSI at each, with the LNA fixed at max gain so readings are comparable.
+//!
+//! Each bin gets [`DWELL`] per sweep, so a sweep of 128 bins takes ~60 ms and a short burst is
+//! only caught when it overlaps its bin's turn. Holding a remote's button (or pressing it a few
+//! times) fills in the peak hold.
+
+use alloc::{format, string::String, vec, vec::Vec};
+use core::fmt::Write;
+
+use embassy_time::{Duration, Instant, Timer};
+use log::info;
+use screen::Screen;
+use t3::{
+    board::Radio,
+    display::Display,
+    sx1276::{DataMode, Modulation, RadioConfig},
+};
+
+const BINS: usize = screen::WIDTH as usize;
+/// PLL lock (~100 µs) plus RSSI settling at the narrowest bandwidths used here.
+const DWELL: Duration = Duration::from_micros(400);
+/// The display flush takes ~25 ms, so it's not done every sweep.
+const DISPLAY_INTERVAL: Duration = Duration::from_millis(250);
+/// A bin this far above the noise floor gets logged.
+const LOG_MARGIN_DB: i16 = 10;
+
+#[derive(Clone, Copy, Debug)]
+pub struct SweepConfig {
+    pub from_hz: u32,
+    pub to_hz: u32,
+}
+
+impl SweepConfig {
+    /// The whole 868 MHz SRD band.
+    pub const DEFAULT: Self = Self {
+        from_hz: 863_000_000,
+        to_hz: 870_000_000,
+    };
+
+    fn bin_width(&self) -> u32 {
+        (self.to_hz - self.from_hz) / BINS as u32
+    }
+
+    fn bin_center(&self, bin: usize) -> u32 {
+        self.from_hz + self.bin_width() * bin as u32 + self.bin_width() / 2
+    }
+}
+
+#[allow(clippy::large_stack_frames, reason = "the display driver's futures are large")]
+pub async fn run(config: SweepConfig, radio: &mut Radio, display: &mut Display) -> ! {
+    radio.init(&RadioConfig {
+        freq_hz: config.bin_center(0),
+        modulation: Modulation::Fsk,
+        bitrate: 38_400,
+        fdev_hz: 20_000,
+        // Each bin's passband (2 × single-sideband) about as wide as the bin.
+        rx_bw_hz: config.bin_width() / 2,
+        mode: DataMode::Continuous { agc: false },
+    });
+    radio.listen();
+
+    let mut live = vec![0i16; BINS];
+    let mut peak = vec![i16::MIN; BINS];
+    let mut last_display = Instant::MIN;
+    loop {
+        for (bin, rssi) in live.iter_mut().enumerate() {
+            radio.retune(config.bin_center(bin));
+            Timer::after(DWELL).await;
+            *rssi = radio.rssi();
+        }
+
+        for (peak, &live) in peak.iter_mut().zip(&live) {
+            *peak = (*peak).max(live);
+        }
+
+        let floor = median(&live);
+        log_signals(&config, &live, floor);
+
+        if last_display.elapsed() >= DISPLAY_INTERVAL {
+            last_display = Instant::now();
+            let (top, &top_rssi) = peak.iter().enumerate().max_by_key(|&(_, p)| p).unwrap();
+            let title = format!("{} {top_rssi} fl{floor}", Mhz(config.bin_center(top)));
+            display
+                .show(&Screen::Spectrum {
+                    title,
+                    live: live.clone(),
+                    peak: peak.clone(),
+                })
+                .await;
+        }
+    }
+}
+
+/// One line per sweep that saw anything: each run of adjacent bins above the floor + margin as
+/// `868.11-868.22 (-58 @ 868.17)`.
+fn log_signals(config: &SweepConfig, live: &[i16], floor: i16) {
+    let mut line = String::new();
+    let mut bin = 0;
+    while bin < live.len() {
+        if live[bin] < floor + LOG_MARGIN_DB {
+            bin += 1;
+            continue;
+        }
+        let start = bin;
+        let mut top = bin;
+        while bin < live.len() && live[bin] >= floor + LOG_MARGIN_DB {
+            if live[bin] > live[top] {
+                top = bin;
+            }
+            bin += 1;
+        }
+        let (from, to) = (Mhz(config.bin_center(start)), Mhz(config.bin_center(bin - 1)));
+        let peak = Mhz(config.bin_center(top));
+        let _ = write!(line, "  {from}-{to} ({} @ {peak})", live[top]);
+    }
+    if !line.is_empty() {
+        let time = Instant::now().as_millis();
+        info!("{time:8}ms floor {floor}:{line}");
+    }
+}
+
+fn median(values: &[i16]) -> i16 {
+    let mut sorted: Vec<i16> = values.to_vec();
+    sorted.sort_unstable();
+    sorted[sorted.len() / 2]
+}
+
+/// Hz shown as MHz with two decimals (`868.30`).
+pub struct Mhz(pub u32);
+
+impl core::fmt::Display for Mhz {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let khz10 = (self.0 + 5_000) / 10_000;
+        write!(f, "{}.{:02}", khz10 / 100, khz10 % 100)
+    }
+}

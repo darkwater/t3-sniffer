@@ -1,0 +1,15 @@
+[package]
+name        = "screen"
+version     = "0.1.0"
+edition     = "2024"
+description = "What the OLED shows, as plain state, plus how it's drawn. No hardware dependencies."
+default-run = "screen"
+
+[features]
+default = ["term"]
+std     = []
+# Renders to a terminal, for previewing on the host.
+term    = ["std"]
+
+[dependencies]
+embedded-graphics = "0.8.2"

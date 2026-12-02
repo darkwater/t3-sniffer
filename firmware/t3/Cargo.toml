@@ -1,0 +1,21 @@
+[package]
+name         = "t3"
+version      = "0.1.0"
+edition.workspace      = true
+rust-version.workspace = true
+description  = "LilyGO T3 LoRa32 V1.6.1 support: board setup, SX1276, OLED, serial console."
+
+[dependencies]
+embassy-time           = { workspace = true }
+embedded-hal           = { workspace = true }
+embedded-hal-async     = { workspace = true }
+embedded-hal-bus       = { workspace = true }
+esp-alloc              = { workspace = true }
+esp-bootloader-esp-idf = { workspace = true }
+esp-hal                = { workspace = true }
+esp-println            = { workspace = true }
+esp-rtos               = { workspace = true }
+heapless               = { workspace = true }
+log                    = { workspace = true }
+screen                 = { workspace = true }
+ssd1306                = { workspace = true }
