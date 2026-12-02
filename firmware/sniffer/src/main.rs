@@ -6,7 +6,10 @@
 //!   crosses a threshold, and guesses the symbol rate. Works without knowing the protocol.
 //! - `iohome`: logs every io-homecontrol 1W frame.
 //!
-//! Everything here only receives.
+//! The same commands work over BLE (see [`ble`] and [`link`]), which is how the web page in
+//! `web/` talks to it.
+//!
+//! Everything here only receives on 868 MHz; BLE (2.4 GHz) is the only transmitter in use.
 
 #![no_std]
 #![no_main]
@@ -19,8 +22,10 @@
 
 extern crate alloc;
 
+use alloc::format;
+
 use embassy_executor::Spawner;
-use embassy_futures::select::{Either, select};
+use embassy_futures::select::{Either3, select3};
 use embassy_time::Instant;
 use esp_backtrace as _;
 use esp_hal::gpio::{Input, InputConfig};
@@ -34,8 +39,14 @@ use t3::{
     sx1276::{Modulation, RadioConfig},
 };
 
-use crate::{raw::RawConfig, sweep::SweepConfig};
+use crate::{
+    link::Put,
+    raw::RawConfig,
+    sweep::{Mhz6, SweepConfig},
+};
 
+mod ble;
+mod link;
 mod raw;
 mod sweep;
 
@@ -62,19 +73,23 @@ enum Mode {
     reason = "it's not unusual to allocate larger buffers etc. in main"
 )]
 #[esp_rtos::main]
-async fn main(_spawner: Spawner) -> ! {
+async fn main(spawner: Spawner) -> ! {
     let board = Board::init().await;
     let mut display = board.display;
     let mut radio = board.radio;
     let mut dio2 = Input::new(board.radio_dio2, InputConfig::default());
     let mut console = LineReader::new(board.uart0, board.uart0_rx);
+    spawner.spawn(ble::run(board.bt).expect("BLE task"));
 
     println!("{HELP}");
     let mut mode = Mode::Sweep(SweepConfig::DEFAULT);
     loop {
         info!("Mode: {mode:?}");
+        link::set_mode(&command(&mode)).await;
         let run = run(mode, &mut radio, &mut display, &mut dio2);
-        let Either::First(line) = select(console.next_line(), run).await;
+        let line = match select3(console.next_line(), link::COMMANDS.receive(), run).await {
+            Either3::First(line) | Either3::Second(line) => line,
+        };
 
         if line.is_empty() {
             continue;
@@ -111,8 +126,32 @@ async fn iohome(radio: &mut Radio, display: &mut Display) -> ! {
         let frame = &buf[..len];
         count += 1;
         info!("{time:8}ms #{count} len={len} {frame:02x?}");
+        let mut msg = link::message(link::FRAME, 8 + len);
+        msg.put_u32(time as u32);
+        msg.put_u32(count);
+        msg.extend_from_slice(frame);
+        link::send(msg);
 
         display.show(&Screen::frame(count, frame)).await;
+    }
+}
+
+/// The command line that selects `mode`, for the client to show and edit.
+fn command(mode: &Mode) -> alloc::string::String {
+    match mode {
+        Mode::Sweep(c) => format!("sweep {} {}", Mhz6(c.from_hz), Mhz6(c.to_hz)),
+        Mode::Raw(c) => {
+            let modulation = match c.modulation {
+                Modulation::Fsk => "fsk",
+                Modulation::Ook => "ook",
+            };
+            let mut line = format!("raw {} {modulation} {}", Mhz6(c.freq_hz), c.rx_bw_hz / 1000);
+            if let Some(dbm) = c.threshold_dbm {
+                line += &format!(" {dbm}");
+            }
+            line
+        }
+        Mode::IoHome => "iohome".into(),
     }
 }
 

@@ -9,7 +9,6 @@ use alloc::{format, string::String, vec, vec::Vec};
 use core::fmt::Write;
 
 use embassy_time::{Duration, Instant, Timer};
-use log::info;
 use screen::Screen;
 use t3::{
     board::Radio,
@@ -17,11 +16,15 @@ use t3::{
     sx1276::{DataMode, Modulation, RadioConfig},
 };
 
+use crate::link::{self, Put};
+
 const BINS: usize = screen::WIDTH as usize;
 /// PLL lock (~100 µs) plus RSSI settling at the narrowest bandwidths used here.
 const DWELL: Duration = Duration::from_micros(400);
 /// The display flush takes ~25 ms, so it's not done every sweep.
 const DISPLAY_INTERVAL: Duration = Duration::from_millis(250);
+/// How often a spectrum goes to the client: enough for a smooth waterfall, little enough for BLE.
+const LINK_INTERVAL: Duration = Duration::from_millis(100);
 /// A bin this far above the noise floor gets logged.
 const LOG_MARGIN_DB: i16 = 10;
 
@@ -63,6 +66,7 @@ pub async fn run(config: SweepConfig, radio: &mut Radio, display: &mut Display) 
     let mut live = vec![0i16; BINS];
     let mut peak = vec![i16::MIN; BINS];
     let mut last_display = Instant::MIN;
+    let mut last_link = Instant::MIN;
     loop {
         for (bin, rssi) in live.iter_mut().enumerate() {
             radio.retune(config.bin_center(bin));
@@ -72,6 +76,11 @@ pub async fn run(config: SweepConfig, radio: &mut Radio, display: &mut Display) 
 
         for (peak, &live) in peak.iter_mut().zip(&live) {
             *peak = (*peak).max(live);
+        }
+
+        if last_link.elapsed() >= LINK_INTERVAL {
+            last_link = Instant::now();
+            send_spectrum(&config, &live);
         }
 
         let floor = median(&live);
@@ -116,8 +125,16 @@ fn log_signals(config: &SweepConfig, live: &[i16], floor: i16) {
     }
     if !line.is_empty() {
         let time = Instant::now().as_millis();
-        info!("{time:8}ms floor {floor}:{line}");
+        crate::say!("{time:8}ms floor {floor}:{line}");
     }
+}
+
+fn send_spectrum(config: &SweepConfig, live: &[i16]) {
+    let mut msg = link::message(link::SPECTRUM, 8 + live.len());
+    msg.put_u32(config.from_hz);
+    msg.put_u32(config.to_hz);
+    msg.extend(live.iter().map(|&dbm| dbm.clamp(-128, 127) as i8 as u8));
+    link::send(msg);
 }
 
 fn median(values: &[i16]) -> i16 {
@@ -133,5 +150,22 @@ impl core::fmt::Display for Mhz {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let khz10 = (self.0 + 5_000) / 10_000;
         write!(f, "{}.{:02}", khz10 / 100, khz10 % 100)
+    }
+}
+
+/// Hz as MHz with as many decimals as needed (`868`, `868.455`), as the commands take it.
+pub struct Mhz6(pub u32);
+
+impl core::fmt::Display for Mhz6 {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let (mhz, mut frac, mut digits) = (self.0 / 1_000_000, self.0 % 1_000_000, 6);
+        if frac == 0 {
+            return write!(f, "{mhz}");
+        }
+        while frac % 10 == 0 {
+            frac /= 10;
+            digits -= 1;
+        }
+        write!(f, "{mhz}.{frac:0digits$}")
     }
 }

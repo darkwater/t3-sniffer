@@ -1,0 +1,106 @@
+//! What the sniffer tells a connected client (the web page over BLE), and the commands it gets
+//! back. The modes call [`send`] and friends without caring whether anyone is listening.
+//!
+//! Wire format: a stream of messages, each `len: u16 LE | kind: u8 | payload` with `len`
+//! counting `kind` + payload. Every message starts at a notification boundary and is split
+//! over as many notifications as it needs. All numbers little-endian.
+//!
+//! | kind   | payload                                                                              |
+//! | ---    | ---                                                                                  |
+//! | `0x01` | log line, UTF-8                                                                      |
+//! | `0x02` | current mode as a command line, UTF-8 (`sweep 863.000 870.000`)                      |
+//! | `0x10` | spectrum: `from_hz: u32, to_hz: u32`, then one `i8` dBm per bin (bin centers)        |
+//! | `0x11` | capture: `time_ms: u32, count: u32, rssi: i16, duration_us: u32, end: u8, first_level: u8, symbol_us: u32` (0: unknown), then one `u16` µs per pulse (capped at 65535) |
+//! | `0x12` | frame: `time_ms: u32, count: u32`, then the frame bytes                              |
+//!
+//! `end`: 0 signal gone, 1 buffer full, 2 timed out.
+
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, Ordering};
+
+use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel, mutex::Mutex};
+use heapless::String as HString;
+use t3::console::LINE_LEN;
+
+pub const LOG: u8 = 0x01;
+pub const MODE: u8 = 0x02;
+pub const SPECTRUM: u8 = 0x10;
+pub const CAPTURE: u8 = 0x11;
+pub const FRAME: u8 = 0x12;
+
+/// Encoded messages on their way to the client. Full means the link can't keep up; then new
+/// messages are dropped, never the radio held up.
+pub static OUT: Channel<CriticalSectionRawMutex, Vec<u8>, 16> = Channel::new();
+/// Command lines from the client, same syntax as the serial console.
+pub static COMMANDS: Channel<CriticalSectionRawMutex, HString<LINE_LEN>, 4> = Channel::new();
+/// Whether anyone is subscribed; nothing gets queued otherwise.
+pub static CONNECTED: AtomicBool = AtomicBool::new(false);
+/// The last mode message, re-sent to each new client.
+pub static CURRENT_MODE: Mutex<CriticalSectionRawMutex, Option<Vec<u8>>> = Mutex::new(None);
+
+/// Starts a message; push the payload, then hand it to [`send`].
+pub fn message(kind: u8, payload_len: usize) -> Vec<u8> {
+    let mut msg = Vec::with_capacity(3 + payload_len);
+    msg.extend_from_slice(&[0, 0, kind]);
+    msg
+}
+
+pub fn send(mut msg: Vec<u8>) {
+    if !CONNECTED.load(Ordering::Relaxed) {
+        return;
+    }
+    finish(&mut msg);
+    let _ = OUT.try_send(msg);
+}
+
+fn finish(msg: &mut [u8]) {
+    let len = u16::try_from(msg.len() - 2).unwrap_or(u16::MAX);
+    msg[..2].copy_from_slice(&len.to_le_bytes());
+}
+
+pub fn log(line: &str) {
+    if !CONNECTED.load(Ordering::Relaxed) {
+        return;
+    }
+    let mut msg = message(LOG, line.len());
+    msg.extend_from_slice(line.as_bytes());
+    send(msg);
+}
+
+pub async fn set_mode(command: &str) {
+    let mut msg = message(MODE, command.len());
+    msg.extend_from_slice(command.as_bytes());
+    finish(&mut msg);
+    *CURRENT_MODE.lock().await = Some(msg.clone());
+    if CONNECTED.load(Ordering::Relaxed) {
+        let _ = OUT.try_send(msg);
+    }
+}
+
+/// `info!` and [`log`] in one.
+#[macro_export]
+macro_rules! say {
+    ($($arg:tt)*) => {{
+        let line: alloc::string::String = alloc::format!($($arg)*);
+        log::info!("{line}");
+        $crate::link::log(&line);
+    }};
+}
+
+pub trait Put {
+    fn put_u16(&mut self, v: u16);
+    fn put_u32(&mut self, v: u32);
+    fn put_i16(&mut self, v: i16);
+}
+
+impl Put for Vec<u8> {
+    fn put_u16(&mut self, v: u16) {
+        self.extend_from_slice(&v.to_le_bytes());
+    }
+    fn put_u32(&mut self, v: u32) {
+        self.extend_from_slice(&v.to_le_bytes());
+    }
+    fn put_i16(&mut self, v: i16) {
+        self.extend_from_slice(&v.to_le_bytes());
+    }
+}

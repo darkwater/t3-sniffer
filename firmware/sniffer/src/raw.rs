@@ -15,7 +15,6 @@ use core::fmt::Write;
 use embassy_time::{Duration, Instant, Timer};
 use esp_hal::{gpio::Input, xtensa_lx::timer::get_cycle_count};
 use esp_println::println;
-use log::info;
 use screen::Screen;
 use t3::{
     board::{CPU_HZ, Radio},
@@ -23,7 +22,10 @@ use t3::{
     sx1276::{DataMode, Modulation, RadioConfig, rx_bw_actual},
 };
 
-use crate::sweep::Mhz;
+use crate::{
+    link::{self, Put},
+    sweep::Mhz,
+};
 
 const MAX_PULSES: usize = 4096;
 const MAX_CAPTURE_US: u32 = 500_000;
@@ -100,12 +102,12 @@ pub async fn run(
         Some(dbm) => dbm,
         None => {
             let floor = noise_floor(radio).await;
-            info!("Noise floor {floor} dBm");
+            crate::say!("Noise floor {floor} dBm");
             floor + AUTO_MARGIN_DB
         }
     };
     radio.set_rssi_threshold(threshold);
-    info!("Raw: {freq} MHz {modulation}, bw {bw_khz} kHz, threshold {threshold} dBm");
+    crate::say!("Raw: {freq} MHz {modulation}, bw {bw_khz} kHz, threshold {threshold} dBm");
 
     let header = format!("{freq} {modulation} bw{bw_khz}k\nthreshold {threshold} dBm");
     display
@@ -129,12 +131,13 @@ pub async fn run(
         };
         let analysis = analyze(&capture.pulses);
         let analysis = MaybeAnalysis(&analysis);
-        info!(
+        crate::say!(
             "{time:8}ms #{count} rssi {rssi} dBm, {} pulses in {} µs{end}, {analysis}",
             capture.pulses.len(),
             capture.duration_us,
         );
         log_pulses(&capture);
+        send_capture(time as u32, count, rssi, &capture, analysis.0.as_ref());
 
         let text = format!(
             "#{count} {rssi}dBm {}ms\n{} pulses\n{analysis:#}",
@@ -211,6 +214,31 @@ fn capture(radio: &mut Radio, dio2: &Input<'_>, threshold: i16) -> Capture {
         duration_us,
         end,
     }
+}
+
+fn send_capture(
+    time_ms: u32,
+    count: u32,
+    rssi: i16,
+    capture: &Capture,
+    analysis: Option<&Analysis>,
+) {
+    let mut msg = link::message(link::CAPTURE, 24 + 2 * capture.pulses.len());
+    msg.put_u32(time_ms);
+    msg.put_u32(count);
+    msg.put_i16(rssi);
+    msg.put_u32(capture.duration_us);
+    msg.push(match capture.end {
+        End::SignalGone => 0,
+        End::BufferFull => 1,
+        End::Timeout => 2,
+    });
+    msg.push(capture.first_level as u8);
+    msg.put_u32(analysis.map_or(0, |a| a.symbol_us));
+    for &pulse in &capture.pulses {
+        msg.put_u16(pulse.min(u16::MAX as u32) as u16);
+    }
+    link::send(msg);
 }
 
 /// One line per 20 pulses: `+26 -52 +26 …`, `+` for DIO2 high.

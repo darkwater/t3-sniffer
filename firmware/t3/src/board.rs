@@ -7,7 +7,7 @@ use esp_hal::{
     clock::CpuClock,
     gpio::{Input, InputConfig, Level, Output, OutputConfig},
     i2c::master::{Config as I2cConfig, I2c},
-    peripherals::{ADC1, GPIO3, GPIO32, RNG, UART0},
+    peripherals::{ADC1, BT, GPIO3, GPIO32, RNG, UART0},
     spi::master::{Config as SpiConfig, Spi},
     time::Rate,
     timer::timg::TimerGroup,
@@ -38,6 +38,7 @@ pub struct Board {
     pub uart0_rx: GPIO3<'static>,
     pub rng: RNG<'static>,
     pub adc1: ADC1<'static>,
+    pub bt: BT<'static>,
 }
 
 impl Board {
@@ -45,6 +46,8 @@ impl Board {
     pub async fn init() -> Self {
         esp_println::logger::init_logger_from_env();
         esp_alloc::heap_allocator!(size: 64 * 1024);
+        // The second-stage bootloader's RAM, free once the app runs; the BLE stack needs room.
+        esp_alloc::heap_allocator!(#[unsafe(link_section = ".dram2_uninit")] size: 98_767);
 
         let config = esp_hal::Config::default().with_cpu_clock(CpuClock::_240MHz);
         let p = esp_hal::init(config);
@@ -88,6 +91,7 @@ impl Board {
             uart0_rx: p.GPIO3,
             rng: p.RNG,
             adc1: p.ADC1,
+            bt: p.BT,
         }
     }
 }

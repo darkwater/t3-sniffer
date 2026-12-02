@@ -3,6 +3,10 @@ fn main() {
     check_xtensa_linker_available();
     // make sure linkall.x is the last linker script (otherwise might cause problems with flip-link)
     println!("cargo:rustc-link-arg=-Tlinkall.x");
+    // Not a -T script: passed as an input file, it adds to the default script.
+    let rom = concat!(env!("CARGO_MANIFEST_DIR"), "/../ld/esp32-bt-rom.x");
+    println!("cargo:rerun-if-changed={rom}");
+    println!("cargo:rustc-link-arg={rom}");
 }
 
 #[cfg(unix)]

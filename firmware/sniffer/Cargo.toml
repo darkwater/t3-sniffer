@@ -19,3 +19,10 @@ t3                     = { workspace = true }
 critical-section = { workspace = true }
 embassy-futures  = { workspace = true }
 esp-println      = { workspace = true }
+
+embassy-sync = { workspace = true }
+esp-radio    = { workspace = true }
+heapless     = { workspace = true }
+# Used by trouble-host's #[gatt_service] expansion.
+static_cell  = { workspace = true }
+trouble-host = { workspace = true }
