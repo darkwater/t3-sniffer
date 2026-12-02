@@ -1,0 +1,48 @@
+# Notes for Claude
+
+State and working agreements for this repo, written 2026-12-02 so work can resume on another host. README.md covers layout, protocol notes and how to build; this file is what isn't there.
+
+## Working with the user
+
+- **Claude owns this repo's code and git history.** The user won't read the code: commit finished, working steps without asking, with clean messages. **Ask before pushing or creating a remote.**
+- **Never install anything on the user's system** (cargo install, espup, pip, packages). Say what's needed and let them run it (`! <cmd>`).
+- **Ask before any 868 MHz transmission** (firmware that keys the SX1276 TX). Receive-only firmware can be built and flashed freely. BLE advertising (2.4 GHz) was accepted as part of the phone UI.
+- Refer to serial ports by `/dev/serial/by-id/…`, never `/dev/ttyACM*` (numbering is unstable; other serial devices are plugged in).
+- Raw capture logs stay local (`captures/` is gitignored); never commit them.
+- Report results in terms of what the device does, not code.
+
+## Hardware (on the original host)
+
+- Two LilyGO T3 LoRa32 V1.6.1 boards (ESP32 rev v1.1, SX1276 868 MHz), CH9102 USB-serial:
+  - `usb-1a86_USB_Single_Serial_5968018643-if00`: **the sniffer** (this repo). BLE address `F0:24:F9:B3:CE:FC`.
+  - `usb-1a86_USB_Single_Serial_5968018703-if00`: runs the **somfy** firmware from the separate `esp-somfy` repo and holds paired blind identities in flash. **Never flash this repo to it, never erase its flash.**
+- The host had a Bluetooth adapter usable with `bluetoothctl` for testing the BLE link without a phone.
+- Toolchain: `. ~/export-esp.sh` (espup) before building; `espflash` for flashing.
+
+## Where things stand
+
+Done:
+- Sniffer modes `sweep`, `raw`, `iohome` (from esp-somfy), now also controllable over BLE.
+- BLE link (`firmware/sniffer/src/ble.rs`, `link.rs`): tested end to end with bluetoothctl (connect, MTU 251, subscribe, commands, mode/spectrum/log messages). Capture messages over BLE were only verified with synthetic data.
+- Phone UI `web/index.html` for Bluefy (iOS browser with Web Bluetooth): spectrum + waterfall, raw captures with waveform and live Buva decoding, iohome frames, log. Parser checked against recorded notifications; **not yet run in a real browser or on the phone.**
+- `docs/protocols.md`: survey of what's receivable on 863–870 MHz in NL, with preset ideas.
+
+**Open decision (asked, not answered yet): how to host `web/` over HTTPS** (Web Bluetooth needs a secure context). Options offered: (1) public GitHub repo `darkwater/t3-sniffer` + GitHub Pages, (2) first try plain HTTP on the LAN from the dev machine in Bluefy (may be refused), (3) somewhere the user already hosts.
+
+Next steps after that:
+1. Test the page on the iPhone in Bluefy; fix whatever breaks (layout, Bluefy quirks, write API).
+2. A `lora` mode: SX1276 LoRa receive, one SF/BW/sync at a time, then CAD scanning across SF7–12. Presets from `docs/protocols.md` (LoRaWAN 868.1/.3/.5 sync 0x34, RX2 869.525 inverted IQ, Meshtastic 869.525 SF11/BW250 sync 0x2B, MeshCore 869.618 SF8/BW62.5).
+3. FSK packet-mode presets (wM-Bus T1/C1 on 868.95, weather stations on 868.3 sync 2DD4, Itho, Z-Wave), with decoders in the page.
+4. Buva (paused, see README "Buva RF"): measure FSK deviation from the panel's 60 s refresh; transmitting `set 4` needs the user's permission first.
+
+## Gotchas learned the hard way
+
+- **trouble-host is pinned to 0.7**: it's the last release on bt-hci 0.9, which esp-radio 1.0.0-beta.1 implements (0.8 uses bt-hci 0.10). Bump together with esp-radio.
+- **`firmware/ld/esp32-bt-rom.x`**: esp-rom-sys 0.1.5 lacks `ld_{page,pscan,iscan}_evt_start_cbk`; addresses come from ESP-IDF master `components/esp_rom/esp32/ld/esp32.rom.ld`. Without it the link fails with undefined references from libbtdm_app.
+- The BLE stack needs more heap: `t3::board` adds the bootloader's DRAM (`.dram2_uninit`, 98 767 bytes) as a second heap region.
+- `#[gatt_service]` expands to `static_cell` uses, so the sniffer crate depends on `static_cell` directly.
+- A build with `ESP_LOG=…,trouble_host=debug` **hung the board** mid-log after the host initialized; info level works fine.
+- `espflash monitor --non-interactive` sometimes shows nothing; `python3 -I tools/bootlog.py <port> <seconds>` resets the board via RTS and prints its boot log reliably. `tools/console.py` talks to it without resetting.
+- bluetoothctl output is full of `\r`, `\x1b[K` and other escapes; strip them before grepping. Recipe: `scan le`, `connect F0:24:F9:B3:CE:FC`, `menu gatt`, `select-attribute a523ce9b-1af4-4038-a1af-2c44469fac40`, `notify on`, then select `…ac3f` and `write "0x.. 0x.."` with the command's ASCII bytes.
+- Raw capture disables interrupts for up to 500 ms per capture; BLE survived this in testing (captures are usually ~5 ms).
+- The repo has two Cargo workspaces: host (`screen`) at the root, xtensa (`firmware/`). Host checks: `cargo +nightly build -p screen`; JS: `node web/test-buva.mjs …` (see README).
