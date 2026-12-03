@@ -18,7 +18,6 @@ use esp_println::println;
 use screen::Screen;
 use t3::{
     board::{CPU_HZ, Radio},
-    display::Display,
     sx1276::{DataMode, Modulation, RadioConfig, rx_bw_actual},
 };
 
@@ -74,11 +73,10 @@ struct Capture {
     end: End,
 }
 
-#[allow(clippy::large_stack_frames, reason = "the display driver's futures are large")]
+#[allow(clippy::large_stack_frames, reason = "the capture and its analysis")]
 pub async fn run(
     config: RawConfig,
     radio: &mut Radio,
-    display: &mut Display,
     dio2: &mut Input<'_>,
 ) -> ! {
     radio.init(&RadioConfig {
@@ -110,9 +108,7 @@ pub async fn run(
     crate::say!("Raw: {freq} MHz {modulation}, bw {bw_khz} kHz, threshold {threshold} dBm");
 
     let header = format!("{freq} {modulation} bw{bw_khz}k\nthreshold {threshold} dBm");
-    display
-        .show(&Screen::text(format!("{header}\n\nwaiting...")))
-        .await;
+    crate::oled::show(Screen::text(format!("{header}\n\nwaiting...")));
 
     let mut count: u32 = 0;
     loop {
@@ -144,7 +140,7 @@ pub async fn run(
             capture.duration_us / 1000,
             capture.pulses.len(),
         );
-        display.show(&Screen::text(text)).await;
+        crate::oled::show(Screen::text(text));
     }
 }
 
@@ -223,7 +219,7 @@ fn send_capture(
     capture: &Capture,
     analysis: Option<&Analysis>,
 ) {
-    let mut msg = link::message(link::CAPTURE, 24 + 2 * capture.pulses.len());
+    let mut msg = link::message(link::CAPTURE, 20 + 2 * capture.pulses.len());
     msg.put_u32(time_ms);
     msg.put_u32(count);
     msg.put_i16(rssi);

@@ -5,6 +5,7 @@ export const COMMAND = "a523ce9b-1af4-4038-a1af-2c44469fac3f";
 export const EVENTS = "a523ce9b-1af4-4038-a1af-2c44469fac40";
 
 const END = ["", "buffer full", "timed out"];
+const REC_STATES = ["no card", "recording", "off", "card error"];
 
 /** Reassembles messages from notifications: each message is `len: u16 | kind: u8 | payload` and
  * starts at a notification boundary, possibly spanning several. */
@@ -55,6 +56,23 @@ export function parse(m) {
       return { type: "log", text: text.decode(body) };
     case 0x02:
       return { type: "mode", command: text.decode(body) };
+    case 0x03:
+      return {
+        type: "clock",
+        unixMs: Number(v.getBigUint64(1, true)),
+        tzMin: v.getInt16(9, true),
+        instantUs: Number(v.getBigUint64(11, true)),
+      };
+    case 0x04:
+      return {
+        type: "rec",
+        state: REC_STATES[m[1]] ?? `state ${m[1]}`,
+        session: v.getUint16(2, true),
+        part: v.getUint16(4, true),
+        bytes: v.getUint32(6, true),
+        dropped: v.getUint32(10, true),
+        clockSet: m[14] !== 0,
+      };
     case 0x10: {
       const fromHz = v.getUint32(1, true);
       const toHz = v.getUint32(5, true);

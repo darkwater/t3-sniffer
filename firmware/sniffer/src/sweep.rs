@@ -12,7 +12,6 @@ use embassy_time::{Duration, Instant, Timer};
 use screen::Screen;
 use t3::{
     board::Radio,
-    display::Display,
     sx1276::{DataMode, Modulation, RadioConfig},
 };
 
@@ -21,7 +20,7 @@ use crate::link::{self, Put};
 const BINS: usize = screen::WIDTH as usize;
 /// PLL lock (~100 µs) plus RSSI settling at the narrowest bandwidths used here.
 const DWELL: Duration = Duration::from_micros(400);
-/// The display flush takes ~25 ms, so it's not done every sweep.
+/// No point drawing faster than this (the flush takes ~25 ms, on the other core).
 const DISPLAY_INTERVAL: Duration = Duration::from_millis(250);
 /// How often a spectrum goes to the client: enough for a smooth waterfall, little enough for BLE.
 const LINK_INTERVAL: Duration = Duration::from_millis(100);
@@ -50,8 +49,7 @@ impl SweepConfig {
     }
 }
 
-#[allow(clippy::large_stack_frames, reason = "the display driver's futures are large")]
-pub async fn run(config: SweepConfig, radio: &mut Radio, display: &mut Display) -> ! {
+pub async fn run(config: SweepConfig, radio: &mut Radio) -> ! {
     radio.init(&RadioConfig {
         freq_hz: config.bin_center(0),
         modulation: Modulation::Fsk,
@@ -90,13 +88,11 @@ pub async fn run(config: SweepConfig, radio: &mut Radio, display: &mut Display) 
             last_display = Instant::now();
             let (top, &top_rssi) = peak.iter().enumerate().max_by_key(|&(_, p)| p).unwrap();
             let title = format!("{} {top_rssi} fl{floor}", Mhz(config.bin_center(top)));
-            display
-                .show(&Screen::Spectrum {
+            crate::oled::show(Screen::Spectrum {
                     title,
                     live: live.clone(),
                     peak: peak.clone(),
-                })
-                .await;
+                });
         }
     }
 }

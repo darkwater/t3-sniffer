@@ -56,6 +56,10 @@
   label { font-size: 12px; color: var(--dim); display: grid; gap: 2px; }
   .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
   #mode { color: var(--dim); font-size: 13px; margin-top: 8px; }
+  #rec { display: flex; gap: 8px; align-items: center; font-size: 13px; margin-top: 8px; }
+  #rec span { flex: 1; color: var(--dim); }
+  #rec span.on { color: var(--bad); }
+  #rec button { min-height: 32px; padding: 4px 10px; font-size: 13px; }
   canvas { display: block; width: 100%; touch-action: none; }
   #spectrum { height: 180px; }
   #waterfall { height: 220px; margin-top: 4px; image-rendering: pixelated; }
@@ -132,6 +136,7 @@
       </div>
     </details>
     <div id="mode"></div>
+    <div id="rec"><span id="rec-text">SD card: …</span><button id="rec-toggle" class="hidden"></button></div>
   </section>
 
   <section id="spec-panel" class="hidden">
@@ -219,6 +224,8 @@ async function connect() {
     for (const msg of reassembler.push(new Uint8Array(v.buffer, v.byteOffset, v.byteLength))) handle(msg);
   });
   await events.startNotifications();
+  // Gives the SD recording real timestamps.
+  await send(`time ${Date.now()} ${-new Date().getTimezoneOffset()}`);
   setStatus("on");
   $("empty").classList.add("hidden");
   $("controls").classList.remove("hidden");
@@ -260,7 +267,25 @@ function handle(msg) {
     case "spectrum": return onSpectrum(msg);
     case "capture": return onCapture(msg);
     case "frame": return onFrame(msg);
+    case "rec": return onRec(msg);
   }
+}
+
+let recState = null;
+
+function onRec(r) {
+  recState = r.state;
+  const name = `R${String(r.session).padStart(4, "0")}_${String(r.part).padStart(2, "0")}.T3R`;
+  const mb = (r.bytes / 1e6).toFixed(1);
+  const extra = (r.dropped ? `, ${r.dropped} dropped` : "") + (r.clockSet ? "" : ", no clock");
+  $("rec-text").textContent =
+    r.state === "recording" ? `● Recording ${name}, ${mb} MB${extra}` :
+    r.state === "off" ? "SD card: recording off" :
+    r.state === "card error" ? "SD card error, retrying" : "No SD card";
+  $("rec-text").classList.toggle("on", r.state === "recording");
+  const toggle = $("rec-toggle");
+  toggle.classList.toggle("hidden", r.state !== "recording" && r.state !== "off");
+  toggle.textContent = r.state === "recording" ? "Stop" : "Record";
 }
 
 function logLine(text) {
@@ -297,6 +322,8 @@ function onMode(command) {
 }
 
 // ---------------------------------------------------------------- controls
+
+$("rec-toggle").onclick = () => send(recState === "recording" ? "rec off" : "rec on");
 
 function showTab(name) {
   for (const b of $("tabs").children) b.classList.toggle("on", b.dataset.tab === name);

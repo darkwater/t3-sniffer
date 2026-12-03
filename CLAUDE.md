@@ -25,12 +25,14 @@ Done:
 - Sniffer modes `sweep`, `raw`, `iohome` (from esp-somfy), now also controllable over BLE.
 - BLE link (`firmware/sniffer/src/ble.rs`, `link.rs`): tested end to end with bluetoothctl (connect, MTU 251, subscribe, commands, mode/spectrum/log messages). Capture messages over BLE were only verified with synthetic data.
 - Phone UI `web/index.html` for Bluefy (iOS browser with Web Bluetooth): spectrum + waterfall, raw captures with waveform and live Buva decoding, iohome frames, log. Parser checked against recorded notifications; **not yet run in a real browser or on the phone.**
+- Web page tested on the iPhone in Bluefy (2026-12-02): works.
+- SD card recording (`record.rs`, `oled.rs`, `tools/rec.py`), written 2026-12-03 **without hardware at hand: built and clippy-clean, never run.** Second core (esp-rtos `start_second_core`) runs an executor with the SD writer and the OLED task. The user put a 4 GB card in the sniffer.
 - `docs/protocols.md`: survey of what's receivable on 863–870 MHz in NL, with preset ideas.
 
 Hosting: `web/` is deployed to GitHub Pages at https://darkwater.github.io/t3-sniffer/ by `.github/workflows/pages.yml` on every push to master touching `web/` (repo `darkwater/t3-sniffer` is public). `test-buva.mjs` is not deployed.
 
 Next steps:
-1. Test the page on the iPhone in Bluefy; fix whatever breaks (layout, Bluefy quirks, write API).
+1. Flash and test SD recording on the board: card detected at boot, files appear, `CONFIG.TXT` replay, clock record after connecting the phone, LED flash, card pulled/reinserted, a 2 h battery run, `tools/rec.py` on the result. Check raw captures still look right with core 1 busy.
 2. A `lora` mode: SX1276 LoRa receive, one SF/BW/sync at a time, then CAD scanning across SF7–12. Presets from `docs/protocols.md` (LoRaWAN 868.1/.3/.5 sync 0x34, RX2 869.525 inverted IQ, Meshtastic 869.525 SF11/BW250 sync 0x2B, MeshCore 869.618 SF8/BW62.5).
 3. FSK packet-mode presets (wM-Bus T1/C1 on 868.95, weather stations on 868.3 sync 2DD4, Itho, Z-Wave), with decoders in the page.
 4. Buva (paused, see README "Buva RF"): measure FSK deviation from the panel's 60 s refresh; transmitting `set 4` needs the user's permission first.
@@ -45,4 +47,6 @@ Next steps:
 - `espflash monitor --non-interactive` sometimes shows nothing; `python3 -I tools/bootlog.py <port> <seconds>` resets the board via RTS and prints its boot log reliably. `tools/console.py` talks to it without resetting.
 - bluetoothctl output is full of `\r`, `\x1b[K` and other escapes; strip them before grepping. Recipe: `scan le`, `connect F0:24:F9:B3:CE:FC`, `menu gatt`, `select-attribute a523ce9b-1af4-4038-a1af-2c44469fac40`, `notify on`, then select `…ac3f` and `write "0x.. 0x.."` with the command's ASCII bytes.
 - Raw capture disables interrupts for up to 500 ms per capture; BLE survived this in testing (captures are usually ~5 ms).
+- embedded-sdmmc 0.9's `VolumeManager::device()` returns the time source type, not the closure's: unusable. Initialize the card (`num_bytes()`) and set the SPI clock on the `SdCard` before building the `VolumeManager`.
+- The capture message header is 20 bytes; the web page used 25 as the pulse offset until 2026-12-03.
 - The repo has two Cargo workspaces: host (`screen`) at the root, xtensa (`firmware/`). Host checks: `cargo +nightly build -p screen`; JS: `node web/test-buva.mjs …` (see README).

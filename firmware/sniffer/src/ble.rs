@@ -162,6 +162,9 @@ async fn events<P: PacketPool>(server: &Server<'_>, conn: &GattConnection<'_, '_
                         if let Some(mode) = link::CURRENT_MODE.lock().await.clone() {
                             let _ = link::OUT.try_send(mode);
                         }
+                        let mut status = crate::record::status_message();
+                        link::finish(&mut status);
+                        let _ = link::OUT.try_send(status);
                     }
                 }
             }

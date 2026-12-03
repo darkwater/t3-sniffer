@@ -7,7 +7,10 @@
 //! - `iohome`: logs every io-homecontrol 1W frame.
 //!
 //! The same commands work over BLE (see [`ble`] and [`link`]), which is how the web page in
-//! `web/` talks to it.
+//! `web/` talks to it. With a microSD card in, everything is also recorded (see [`record`]), and
+//! the mode is kept for the next boot.
+//!
+//! The second core does the slow, blocking parts: the SD card and the OLED.
 //!
 //! Everything here only receives on 868 MHz; BLE (2.4 GHz) is the only transmitter in use.
 
@@ -25,19 +28,25 @@ extern crate alloc;
 use alloc::format;
 
 use embassy_executor::Spawner;
+use core::{pin::pin, sync::atomic::Ordering};
+
 use embassy_futures::select::{Either3, select3};
-use embassy_time::Instant;
+use embassy_time::{Duration, Instant, Timer, with_timeout};
 use esp_backtrace as _;
-use esp_hal::gpio::{Input, InputConfig};
+use esp_hal::{
+    gpio::{Input, InputConfig},
+    system::Stack,
+};
+use esp_rtos::embassy::Executor;
 use esp_println::println;
 use log::info;
 use screen::Screen;
 use t3::{
     board::{Board, Radio},
     console::LineReader,
-    display::Display,
     sx1276::{Modulation, RadioConfig},
 };
+use static_cell::{ConstStaticCell, StaticCell};
 
 use crate::{
     link::Put,
@@ -47,7 +56,9 @@ use crate::{
 
 mod ble;
 mod link;
+mod oled;
 mod raw;
+mod record;
 mod sweep;
 
 esp_bootloader_esp_idf::esp_app_desc!();
@@ -59,7 +70,22 @@ commands:
                                        capture pulses when the RSSI crosses the threshold
                                        (default fsk, 100 kHz, noise floor + 12 dB)
   iohome                               io-homecontrol 1W frames on 868.95
-  <empty line>                         restart the current mode (clears peak hold)";
+  <empty line>                         restart the current mode (clears peak hold)
+  rec [on|off]                         SD card recording status, or switch it
+  time <unix ms> [<UTC offset min>]    set the clock (the web page does this on connect)";
+
+/// How long to wait at boot for the SD card's saved config.
+const BOOT_CONFIG_WAIT: Duration = Duration::from_secs(3);
+/// How often the client gets the recording status.
+const STATUS_INTERVAL: Duration = Duration::from_secs(2);
+
+enum Command {
+    Mode(Mode),
+    /// Empty line.
+    Restart,
+    Rec(Option<bool>),
+    Time { unix_ms: u64, tz_min: i16 },
+}
 
 #[derive(Clone, Copy, Debug)]
 enum Mode {
@@ -75,48 +101,96 @@ enum Mode {
 #[esp_rtos::main]
 async fn main(spawner: Spawner) -> ! {
     let board = Board::init().await;
-    let mut display = board.display;
     let mut radio = board.radio;
     let mut dio2 = Input::new(board.radio_dio2, InputConfig::default());
     let mut console = LineReader::new(board.uart0, board.uart0_rx);
     spawner.spawn(ble::run(board.bt).expect("BLE task"));
+    spawner.spawn(status().expect("status task"));
+
+    static CORE1_STACK: ConstStaticCell<Stack<16384>> = ConstStaticCell::new(Stack::new());
+    let (display, sd_spi, sd_cs, led) = (board.display, board.sd_spi, board.sd_cs, board.led);
+    esp_rtos::start_second_core(board.cpu_ctrl, board.from_cpu_intr1, CORE1_STACK.take(), move || {
+        static EXECUTOR: StaticCell<Executor> = StaticCell::new();
+        EXECUTOR.init(Executor::new()).run(|spawner| {
+            spawner.spawn(oled::run(display).expect("display task"));
+            spawner.spawn(record::run(sd_spi, sd_cs, led).expect("recorder task"));
+        });
+    });
 
     println!("{HELP}");
     let mut mode = Mode::Sweep(SweepConfig::DEFAULT);
+    match with_timeout(BOOT_CONFIG_WAIT, record::BOOT_CONFIG.wait()).await {
+        Ok(Some(config)) => {
+            for line in config.lines() {
+                match parse(line.trim()) {
+                    Some(Command::Mode(saved)) => mode = saved,
+                    Some(Command::Rec(Some(on))) => record::ENABLED.store(on, Ordering::Relaxed),
+                    _ => {}
+                }
+            }
+            info!("SD card config: {config:?}");
+        }
+        Ok(None) => info!("No SD card"),
+        Err(_) => info!("SD card not ready in time; starting with the defaults"),
+    }
+
     loop {
         info!("Mode: {mode:?}");
-        link::set_mode(&command(&mode)).await;
-        let run = run(mode, &mut radio, &mut display, &mut dio2);
-        let line = match select3(console.next_line(), link::COMMANDS.receive(), run).await {
-            Either3::First(line) | Either3::Second(line) => line,
-        };
+        let mode_command = command(&mode);
+        link::set_mode(&mode_command).await;
+        let mut run = pin!(run(mode, &mut radio, &mut dio2));
+        // Commands that don't change the mode leave it running.
+        loop {
+            let line = match select3(console.next_line(), link::COMMANDS.receive(), &mut run).await
+            {
+                Either3::First(line) | Either3::Second(line) => line,
+            };
+            match parse(&line) {
+                Some(Command::Mode(new)) => {
+                    mode = new;
+                    record::save_config(&command(&mode));
+                    break;
+                }
+                Some(Command::Restart) => break,
+                Some(Command::Rec(on)) => {
+                    if let Some(on) = on {
+                        record::ENABLED.store(on, Ordering::Relaxed);
+                        record::save_config(&mode_command);
+                    }
+                    say!("{}", record::status_line());
+                }
+                Some(Command::Time { unix_ms, tz_min }) => {
+                    record::set_clock(unix_ms, tz_min);
+                    say!("Clock set: {unix_ms} ms, UTC{tz_min:+} min");
+                }
+                None => println!("{HELP}"),
+            }
+        }
+    }
+}
 
-        if line.is_empty() {
-            continue;
-        }
-        match parse(&line) {
-            Some(new) => mode = new,
-            None => println!("{HELP}"),
-        }
+/// Sends the recording status to the client now and then.
+#[embassy_executor::task]
+async fn status() {
+    loop {
+        Timer::after(STATUS_INTERVAL).await;
+        link::notify(record::status_message());
     }
 }
 
 #[allow(clippy::large_stack_frames, reason = "holds the largest mode's future")]
-async fn run(mode: Mode, radio: &mut Radio, display: &mut Display, dio2: &mut Input<'_>) -> ! {
+async fn run(mode: Mode, radio: &mut Radio, dio2: &mut Input<'_>) -> ! {
     match mode {
-        Mode::Sweep(config) => sweep::run(config, radio, display).await,
-        Mode::Raw(config) => raw::run(config, radio, display, dio2).await,
-        Mode::IoHome => iohome(radio, display).await,
+        Mode::Sweep(config) => sweep::run(config, radio).await,
+        Mode::Raw(config) => raw::run(config, radio, dio2).await,
+        Mode::IoHome => iohome(radio).await,
     }
 }
 
-#[allow(clippy::large_stack_frames, reason = "the display driver's futures are large")]
-async fn iohome(radio: &mut Radio, display: &mut Display) -> ! {
+async fn iohome(radio: &mut Radio) -> ! {
     radio.init(&RadioConfig::IOHOME_1W);
     radio.listen();
-    display
-        .show(&Screen::text("io-homecontrol 1W\n868.95 MHz"))
-        .await;
+    oled::show(Screen::text("io-homecontrol 1W\n868.95 MHz"));
 
     let mut count: u32 = 0;
     loop {
@@ -132,7 +206,7 @@ async fn iohome(radio: &mut Radio, display: &mut Display) -> ! {
         msg.extend_from_slice(frame);
         link::send(msg);
 
-        display.show(&Screen::frame(count, frame)).await;
+        oled::show(Screen::frame(count, frame));
     }
 }
 
@@ -155,9 +229,32 @@ fn command(mode: &Mode) -> alloc::string::String {
     }
 }
 
-fn parse(line: &str) -> Option<Mode> {
+fn parse(line: &str) -> Option<Command> {
     let mut words = line.split_whitespace();
-    let mode = match words.next()? {
+    let Some(first) = words.next() else {
+        return Some(Command::Restart);
+    };
+    let command = match first {
+        "rec" => Command::Rec(match words.next() {
+            None => None,
+            Some("on") => Some(true),
+            Some("off") => Some(false),
+            Some(_) => return None,
+        }),
+        "time" => Command::Time {
+            unix_ms: words.next()?.parse().ok()?,
+            tz_min: words.next().map_or(Some(0), |w| w.parse().ok())?,
+        },
+        _ => Command::Mode(parse_mode(first, &mut words)?),
+    };
+    if words.next().is_some() {
+        return None;
+    }
+    Some(command)
+}
+
+fn parse_mode<'a>(first: &str, words: &mut impl Iterator<Item = &'a str>) -> Option<Mode> {
+    let mode = match first {
         "sweep" => match (words.next(), words.next()) {
             (None, _) => Mode::Sweep(SweepConfig::DEFAULT),
             (Some(from), Some(to)) => {
@@ -184,9 +281,6 @@ fn parse(line: &str) -> Option<Mode> {
         "iohome" => Mode::IoHome,
         _ => return None,
     };
-    if words.next().is_some() {
-        return None;
-    }
     Some(mode)
 }
 

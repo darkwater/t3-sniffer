@@ -10,12 +10,13 @@ Started from the sniffer in `esp-somfy` (as of `e4a3090`).
 | --- | --- |
 | `screen/` | what the OLED shows: `Screen` (the whole display state) and how it's drawn; previews in the terminal (kitty graphics) |
 | `firmware/` | ESP32 firmware workspace |
-| `firmware/t3/` | T3 board support: `board`, `sx1276` (radio, FSK/OOK, io-homecontrol or continuous mode), `display`, `console` (serial line input) |
+| `firmware/t3/` | T3 board support: `board` (incl. the microSD slot's SPI bus), `sx1276` (radio, FSK/OOK, io-homecontrol or continuous mode), `display`, `console` (serial line input) |
 | `firmware/sniffer/` | the receiver, modes picked on the serial console or over BLE (`ble`, `link`): `sweep` (RSSI across a range, peak hold on the OLED), `raw` (demodulated pulse timings on an RSSI trigger, symbol rate guess), `iohome` (io-homecontrol 1W frames) |
 | `firmware/ld/` | `esp32-bt-rom.x`: ESP32 ROM symbols the BT controller needs that esp-rom-sys 0.1.5 lacks |
 | `web/` | the phone UI: `index.html` (Web Bluetooth, for Bluefy on iOS), `protocol.js` (BLE message stream), `buva.js` (Buva decoder, port of `tools/buva`) |
 | `docs/protocols.md` | survey of what's on 863–870 MHz in NL and how to receive each |
 | `captures/` | local, uncommitted sniffer logs |
+| `tools/rec.py` | reads SD card recordings: summary, text, JSON lines, or console-style logs for `tools/buva/decode.py` |
 | `tools/console.py` | talk to the serial console without resetting the board, e.g. to log a capture |
 | `tools/buva/` | host-side decoding of `raw` captures: `frames.py` (pulses → bits), `decode.py` (frames + CRC check), `crcsearch.py` |
 
@@ -39,6 +40,16 @@ The sniffer advertises as `t3-sniffer`. `web/index.html` connects with Web Bluet
 - Testing without a phone: `bluetoothctl`, `menu gatt`, `select-attribute …ac40`, `notify on`.
 - `node web/test-buva.mjs captures/buva/x.log | diff - <(python3 tools/buva/decode.py captures/buva/x.log)` checks the JS decoder against the Python one.
 
+## SD card recording
+
+With a FAT-formatted microSD card in the slot, everything the sniffer would send to the phone (log lines, spectra, raw captures, frames, mode changes) is also written to the card, connected or not. The current mode and `rec on|off` are saved to `CONFIG.TXT` on the card and replayed at boot, so: pick a mode from the phone, then power the board from a battery anywhere and it carries on recording that mode.
+
+- One session per power-on: `R<session>_<part>.T3R`, a new part every 64 MB.
+- Buffered and written every 5 s (the LED flashes on each write); pulling the power loses at most the last 5 s.
+- Timestamps are time since boot. Real time comes from the phone: the page sends it on every connect, and it applies to the whole session, also backwards. So connect the phone at least once while it runs (at the start or before switching it off), or that session only has relative times.
+- The card and the OLED are handled on the second core, so card writes and screen updates never hold up the radio.
+- Reading it: `python3 -I tools/rec.py <card or files>` for a summary per session, `--text` / `--jsonl` for everything, `--log … | python3 tools/buva/decode.py /dev/stdin` for Buva frames. Format: `firmware/sniffer/src/record.rs`.
+
 ## Sniffer commands
 
 ```
@@ -48,6 +59,8 @@ raw <MHz> [fsk|ook] [<bw kHz>] [<threshold dBm>]
                                      (default fsk, 100 kHz, noise floor + 12 dB)
 iohome                               io-homecontrol 1W frames on 868.95
 <empty line>                         restart the current mode (clears peak hold)
+rec [on|off]                         SD card recording status, or switch it
+time <unix ms> [<UTC offset min>]    set the clock (the web page does this on connect)
 ```
 
 ## LoRa (planned)
@@ -104,6 +117,10 @@ Workflow: flash the sniffer to the board, then `python3 -u tools/console.py <por
 | OLED SDA    | 21   |
 | OLED SCL    | 22   |
 | LED         | 25   |
+| SD SCK      | 14   |
+| SD MOSI     | 15   |
+| SD MISO     | 2    |
+| SD CS       | 13   |
 
 ### io-homecontrol PHY
 

@@ -33,6 +33,7 @@ heapless           = "0.9.4"
 screen             = { path = "../screen", default-features = false }
 ssd1306            = { version = "0.10.0", features = ["async"] }
 static_cell        = "2.1.1"
+embedded-sdmmc     = { version = "0.9.0", default-features = false, features = ["log"] }
 t3                 = { path = "t3" }
 
 # For fine tuning these settings, please refer to https://doc.rust-lang.org/cargo/reference/profiles.html

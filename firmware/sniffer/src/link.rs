@@ -9,11 +9,16 @@
 //! | ---    | ---                                                                                  |
 //! | `0x01` | log line, UTF-8                                                                      |
 //! | `0x02` | current mode as a command line, UTF-8 (`sweep 863.000 870.000`)                      |
+//! | `0x03` | clock: `unix_ms: u64, tz_min: i16, instant_us: u64`: `instant_us` after boot it was `unix_ms` (UTC); local time is `tz_min` ahead |
+//! | `0x04` | recording status (not recorded): `state: u8` (0 no card, 1 recording, 2 off, 3 card error), `session: u16, part: u16, bytes: u32, dropped: u32, clock_set: u8` |
+//! | `0x05` | session (only in recordings, see [`record`](crate::record)): `session: u16, part: u16, card_bytes: u64`, then the firmware, UTF-8 |
 //! | `0x10` | spectrum: `from_hz: u32, to_hz: u32`, then one `i8` dBm per bin (bin centers)        |
 //! | `0x11` | capture: `time_ms: u32, count: u32, rssi: i16, duration_us: u32, end: u8, first_level: u8, symbol_us: u32` (0: unknown), then one `u16` µs per pulse (capped at 65535) |
 //! | `0x12` | frame: `time_ms: u32, count: u32`, then the frame bytes                              |
 //!
 //! `end`: 0 signal gone, 1 buffer full, 2 timed out.
+//!
+//! Everything but the recording status also goes to the SD card, see [`record`](crate::record).
 
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -22,8 +27,13 @@ use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channe
 use heapless::String as HString;
 use t3::console::LINE_LEN;
 
+use crate::record;
+
 pub const LOG: u8 = 0x01;
 pub const MODE: u8 = 0x02;
+pub const CLOCK: u8 = 0x03;
+pub const REC_STATUS: u8 = 0x04;
+pub const SESSION: u8 = 0x05;
 pub const SPECTRUM: u8 = 0x10;
 pub const CAPTURE: u8 = 0x11;
 pub const FRAME: u8 = 0x12;
@@ -45,21 +55,45 @@ pub fn message(kind: u8, payload_len: usize) -> Vec<u8> {
     msg
 }
 
-pub fn send(mut msg: Vec<u8>) {
-    if !CONNECTED.load(Ordering::Relaxed) {
-        return;
-    }
-    finish(&mut msg);
-    let _ = OUT.try_send(msg);
+/// Whether a message would go anywhere; skip building it otherwise.
+pub fn wanted() -> bool {
+    CONNECTED.load(Ordering::Relaxed) || record::ACTIVE.load(Ordering::Relaxed)
 }
 
-fn finish(msg: &mut [u8]) {
+/// To the client and the SD card.
+pub fn send(mut msg: Vec<u8>) {
+    let connected = CONNECTED.load(Ordering::Relaxed);
+    let recording = record::ACTIVE.load(Ordering::Relaxed);
+    finish(&mut msg);
+    match (connected, recording) {
+        (true, true) => {
+            record::push(msg.clone());
+            let _ = OUT.try_send(msg);
+        }
+        (true, false) => {
+            let _ = OUT.try_send(msg);
+        }
+        (false, true) => record::push(msg),
+        (false, false) => {}
+    }
+}
+
+/// To the client only.
+pub fn notify(mut msg: Vec<u8>) {
+    if CONNECTED.load(Ordering::Relaxed) {
+        finish(&mut msg);
+        let _ = OUT.try_send(msg);
+    }
+}
+
+/// Fills in the length; [`send`] does this itself.
+pub fn finish(msg: &mut [u8]) {
     let len = u16::try_from(msg.len() - 2).unwrap_or(u16::MAX);
     msg[..2].copy_from_slice(&len.to_le_bytes());
 }
 
 pub fn log(line: &str) {
-    if !CONNECTED.load(Ordering::Relaxed) {
+    if !wanted() {
         return;
     }
     let mut msg = message(LOG, line.len());
@@ -72,6 +106,7 @@ pub async fn set_mode(command: &str) {
     msg.extend_from_slice(command.as_bytes());
     finish(&mut msg);
     *CURRENT_MODE.lock().await = Some(msg.clone());
+    record::push(msg.clone());
     if CONNECTED.load(Ordering::Relaxed) {
         let _ = OUT.try_send(msg);
     }
@@ -91,6 +126,7 @@ pub trait Put {
     fn put_u16(&mut self, v: u16);
     fn put_u32(&mut self, v: u32);
     fn put_i16(&mut self, v: i16);
+    fn put_u64(&mut self, v: u64);
 }
 
 impl Put for Vec<u8> {
@@ -101,6 +137,9 @@ impl Put for Vec<u8> {
         self.extend_from_slice(&v.to_le_bytes());
     }
     fn put_i16(&mut self, v: i16) {
+        self.extend_from_slice(&v.to_le_bytes());
+    }
+    fn put_u64(&mut self, v: u64) {
         self.extend_from_slice(&v.to_le_bytes());
     }
 }
