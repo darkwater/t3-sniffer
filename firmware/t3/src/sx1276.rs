@@ -1,6 +1,6 @@
-//! Minimal SX1276 FSK/OOK driver.
+//! Minimal SX1276 driver: FSK/OOK, and LoRa receive ([`Sx1276::init_lora`]).
 //!
-//! Two data modes ([`DataMode`]):
+//! Two FSK data modes ([`DataMode`]):
 //!
 //! - io-homecontrol packets. Register values taken from laberning/home_io_control
 //!   (`radio_sx1276.cpp`). In IoHomeOn mode the chip handles the io-homecontrol framing
@@ -51,6 +51,36 @@ const MODE_TX: u8 = 0x03;
 const MODE_RX: u8 = 0x05;
 
 const OP_MODE_OOK: u8 = 0x20;
+const OP_MODE_LORA: u8 = 0x80;
+const MODE_RX_CONTINUOUS: u8 = 0x05;
+
+// LoRa registers (a separate bank from FSK's 0x0D–0x3F)
+const LORA_FIFO_ADDR_PTR: u8 = 0x0D;
+const LORA_FIFO_RX_BASE: u8 = 0x0F;
+const LORA_FIFO_RX_CURRENT: u8 = 0x10;
+const LORA_IRQ_FLAGS: u8 = 0x12;
+const LORA_RX_NB_BYTES: u8 = 0x13;
+const LORA_MODEM_STAT: u8 = 0x18;
+const LORA_PKT_SNR: u8 = 0x19;
+const LORA_PKT_RSSI: u8 = 0x1A;
+const LORA_HOP_CHANNEL: u8 = 0x1C;
+const LORA_MODEM_CONFIG1: u8 = 0x1D;
+const LORA_MODEM_CONFIG2: u8 = 0x1E;
+const LORA_PREAMBLE_MSB: u8 = 0x20;
+const LORA_PAYLOAD_MAX: u8 = 0x23;
+const LORA_MODEM_CONFIG3: u8 = 0x26;
+const LORA_IF_FREQ2: u8 = 0x2F;
+const LORA_IF_FREQ1: u8 = 0x30;
+const LORA_DETECT_OPTIMIZE: u8 = 0x31;
+const LORA_INVERT_IQ: u8 = 0x33;
+const LORA_DETECTION_THRESHOLD: u8 = 0x37;
+const LORA_SYNC_WORD: u8 = 0x39;
+const LORA_INVERT_IQ2: u8 = 0x3B;
+const LORA_IRQ_PAYLOAD_CRC_ERROR: u8 = 0x20;
+/// LoRa bandwidths in Hz, by RegModemConfig1 code.
+const LORA_BW_HZ: [u32; 10] = [
+    7_800, 10_400, 15_600, 20_800, 31_250, 41_700, 62_500, 125_000, 250_000, 500_000,
+];
 
 /// RegRxConfig: restart the receiver after a frequency change.
 const RX_RESTART_WITH_PLL_LOCK: u8 = 0x20;
@@ -101,6 +131,52 @@ impl RadioConfig {
     };
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoraConfig {
+    pub freq_hz: u32,
+    /// Spreading factor, 6–12.
+    pub sf: u8,
+    /// Rounded up to the nearest available bandwidth (7.8–500 kHz).
+    pub bw_hz: u32,
+    /// Coding rate 4/`cr`, 5–8. Only matters for transmitting; received packets say theirs in
+    /// the header.
+    pub cr: u8,
+    /// `0x34` LoRaWAN, `0x12` private, `0x2B` Meshtastic.
+    pub sync: u8,
+    pub preamble: u16,
+    /// LoRaWAN downlinks are sent with inverted IQ.
+    pub invert_iq: bool,
+}
+
+/// Whether a received LoRa packet's CRC checked out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoraCrc {
+    Ok,
+    Bad,
+    /// The packet's header says it has none.
+    None,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct LoraPacket {
+    pub len: usize,
+    pub rssi: i16,
+    /// In quarter dB.
+    pub snr_q: i8,
+    pub crc: LoraCrc,
+    /// The coding rate from the packet's header: 4/`cr`.
+    pub cr: u8,
+}
+
+/// The available LoRa bandwidth for `hz` (the narrowest that's at least that wide).
+pub fn lora_bw_actual(hz: u32) -> u32 {
+    LORA_BW_HZ[lora_bw_code(hz) as usize]
+}
+
+fn lora_bw_code(hz: u32) -> u8 {
+    LORA_BW_HZ.iter().position(|&bw| bw >= hz).unwrap_or(9) as u8
+}
+
 pub struct Sx1276<SPI, DIO0> {
     spi: SPI,
     /// IoHome: PayloadReady in RX, PacketSent in TX. Continuous: RSSI above threshold
@@ -137,7 +213,9 @@ impl<SPI: SpiDevice, DIO0: Wait + InputPin> Sx1276<SPI, DIO0> {
             Modulation::Fsk => 0,
             Modulation::Ook => OP_MODE_OOK,
         };
-        // FSK/OOK (vs LoRa) can only be selected in sleep
+        // FSK/OOK vs LoRa can only be switched in sleep: get there in the current one first.
+        let current = self.read(REG_OP_MODE) & OP_MODE_LORA;
+        self.write(REG_OP_MODE, current | MODE_SLEEP);
         self.write(REG_OP_MODE, self.op_mode | MODE_SLEEP);
         self.write(REG_OP_MODE, self.op_mode | MODE_STDBY);
 
@@ -192,6 +270,82 @@ impl<SPI: SpiDevice, DIO0: Wait + InputPin> Sx1276<SPI, DIO0> {
             }
         }
         self.write(REG_RX_CONFIG, self.rx_config);
+    }
+
+    /// Switches to LoRa and starts receiving continuously; [`Self::receive_lora`] gets the
+    /// packets. [`Self::init`] switches back. Relies on the image calibration [`Self::init`]
+    /// did, which is only accessible in FSK mode (fine within the band it was done in).
+    pub fn init_lora(&mut self, config: &LoraConfig) {
+        let current = self.read(REG_OP_MODE) & OP_MODE_LORA;
+        self.write(REG_OP_MODE, current | MODE_SLEEP);
+        self.op_mode = OP_MODE_LORA;
+        self.write(REG_OP_MODE, self.op_mode | MODE_SLEEP);
+        self.write(REG_OP_MODE, self.op_mode | MODE_STDBY);
+        self.set_frequency(config.freq_hz);
+
+        let bw = lora_bw_code(config.bw_hz);
+        let cr = config.cr.clamp(5, 8) - 4;
+        self.write(LORA_MODEM_CONFIG1, (bw << 4) | (cr << 1)); // explicit header
+        let sf = config.sf.clamp(6, 12);
+        self.write(LORA_MODEM_CONFIG2, (sf << 4) | 0x04); // CRC on
+        // Low data rate optimization when a symbol takes more than 16 ms; AGC on.
+        let symbol_us = (1u64 << sf) * 1_000_000 / LORA_BW_HZ[bw as usize] as u64;
+        self.write(LORA_MODEM_CONFIG3, if symbol_us > 16_000 { 0x0C } else { 0x04 });
+        self.write(LORA_SYNC_WORD, config.sync);
+        self.write(LORA_PREAMBLE_MSB, (config.preamble >> 8) as u8);
+        self.write(LORA_PREAMBLE_MSB + 1, config.preamble as u8);
+        // Detection settings for SF6 vs the rest; SX1276 errata 2.3 (spurious reception) for
+        // the IF settings below 500 kHz.
+        self.write(LORA_DETECTION_THRESHOLD, if sf == 6 { 0x0C } else { 0x0A });
+        let optimize = if sf == 6 { 0x05 } else { 0x03 };
+        if bw == 9 {
+            self.write(LORA_DETECT_OPTIMIZE, 0x80 | optimize);
+        } else {
+            self.write(LORA_DETECT_OPTIMIZE, optimize);
+            self.write(LORA_IF_FREQ2, if bw == 0 { 0x48 } else if bw < 6 { 0x44 } else { 0x40 });
+            self.write(LORA_IF_FREQ1, 0x00);
+        }
+        let (iq, iq2) = if config.invert_iq { (0x67, 0x19) } else { (0x27, 0x1D) };
+        self.write(LORA_INVERT_IQ, iq);
+        self.write(LORA_INVERT_IQ2, iq2);
+        self.write(REG_LNA, 0x23); // max gain, LNA boost (AGC adjusts from there)
+        self.write(LORA_PAYLOAD_MAX, 0xFF);
+        self.write(LORA_FIFO_RX_BASE, 0);
+        self.write(LORA_FIFO_ADDR_PTR, 0);
+        self.write(REG_DIO_MAPPING1, 0x00); // DIO0: RxDone
+        self.write(LORA_IRQ_FLAGS, 0xFF);
+        self.write(REG_OP_MODE, self.op_mode | MODE_RX_CONTINUOUS);
+    }
+
+    /// Waits for a LoRa packet and copies it into `buf`. Cancel-safe.
+    pub async fn receive_lora(&mut self, buf: &mut [u8; 256]) -> LoraPacket {
+        self.dio0.wait_for_high().await.expect("dio0");
+        let flags = self.read(LORA_IRQ_FLAGS);
+        let has_crc = self.read(LORA_HOP_CHANNEL) & 0x40 != 0;
+        let len = self.read(LORA_RX_NB_BYTES) as usize;
+        let start = self.read(LORA_FIFO_RX_CURRENT);
+        self.write(LORA_FIFO_ADDR_PTR, start);
+        for byte in &mut buf[..len] {
+            *byte = self.read(REG_FIFO);
+        }
+        let snr_q = self.read(LORA_PKT_SNR) as i8;
+        let raw_rssi = self.read(LORA_PKT_RSSI) as i16;
+        let cr = 4 + ((self.read(LORA_MODEM_STAT) >> 5) & 7);
+        self.write(LORA_IRQ_FLAGS, 0xFF);
+        // HF port: -157 + PacketRssi; below the noise (SNR < 0), corrected by the SNR.
+        let rssi = -157 + raw_rssi + if snr_q < 0 { snr_q as i16 / 4 } else { 0 };
+        let crc = match (has_crc, flags & LORA_IRQ_PAYLOAD_CRC_ERROR != 0) {
+            (false, _) => LoraCrc::None,
+            (true, false) => LoraCrc::Ok,
+            (true, true) => LoraCrc::Bad,
+        };
+        LoraPacket {
+            len,
+            rssi,
+            snr_q,
+            crc,
+            cr,
+        }
     }
 
     pub fn listen(&mut self) {

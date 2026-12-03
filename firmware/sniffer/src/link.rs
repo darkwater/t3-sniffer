@@ -13,9 +13,11 @@
 //! | `0x04` | recording status (not recorded): `state: u8` (0 no card, 1 recording, 2 off, 3 card error), `session: u16, part: u16, bytes: u32, dropped: u32, clock_set: u8` |
 //! | `0x06` | version, first thing a new client gets: `protocol: u16` ([`PROTOCOL`]), then the firmware ([`FIRMWARE`]), UTF-8 |
 //! | `0x05` | session (only in recordings, see [`record`](crate::record)): `session: u16, part: u16, card_bytes: u64`, then the firmware, UTF-8 |
+//! | `0x07` | position from the client's GPS: `lat_e7: i32, lon_e7: i32` (degrees × 10⁷), `alt_m: i16` (`i16::MIN`: unknown), `accuracy_m: u16, fix_unix_ms: u64` (when the phone got the fix) |
 //! | `0x10` | spectrum: `from_hz: u32, to_hz: u32`, then one `i8` dBm per bin (bin centers)        |
 //! | `0x11` | capture: `time_ms: u32, count: u32, rssi: i16, duration_us: u32, end: u8, first_level: u8, symbol_us: u32` (0: unknown), `freq_hz: u32`, then one `u16` µs per pulse (capped at 65535) |
 //! | `0x12` | frame: `time_ms: u32, count: u32`, then the frame bytes                              |
+//! | `0x13` | LoRa packet: `time_ms: u32, count: u32, freq_hz: u32, sf: u8, bw_hz: u32, cr: u8` (4/cr, from the packet header), `sync: u8, inverted_iq: u8, rssi: i16, snr_q: i8` (quarter dB), `crc: u8` (0 ok, 1 bad, 2 none), then the payload |
 //!
 //! `end`: 0 signal gone, 1 buffer full, 2 timed out.
 //!
@@ -36,15 +38,17 @@ pub const CLOCK: u8 = 0x03;
 pub const REC_STATUS: u8 = 0x04;
 pub const SESSION: u8 = 0x05;
 pub const VERSION: u8 = 0x06;
+pub const POSITION: u8 = 0x07;
 
 /// Bumped whenever the messages or commands change incompatibly; the web page checks it.
 /// 1: the first BLE link. 2: SD recording (clock, rec status, `rec`, `time`). 3: captures carry
-/// their frequency; `survey`.
-pub const PROTOCOL: u16 = 3;
+/// their frequency; `survey`. 4: `lora`, `pos`.
+pub const PROTOCOL: u16 = 4;
 pub const FIRMWARE: &str = concat!("t3-sniffer ", env!("GIT_REV"));
 pub const SPECTRUM: u8 = 0x10;
 pub const CAPTURE: u8 = 0x11;
 pub const FRAME: u8 = 0x12;
+pub const LORA: u8 = 0x13;
 
 /// Encoded messages on their way to the client. Full means the link can't keep up; then new
 /// messages are dropped, never the radio held up.

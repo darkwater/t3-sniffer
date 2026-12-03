@@ -22,6 +22,9 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).parent))
+import lora  # noqa: E402  (tools/lora.py)
+
 MAGIC = b"T3REC"  # then the format version, 0, 0
 END = {0: "signal gone", 1: "buffer full", 2: "timed out"}
 KINDS = {
@@ -31,10 +34,13 @@ KINDS = {
     0x04: "rec_status",
     0x05: "session",
     0x06: "version",
+    0x07: "position",
     0x10: "spectrum",
     0x11: "capture",
     0x12: "frame",
+    0x13: "lora",
 }
+CRC = {0: "ok", 1: "BAD", 2: "none"}
 
 
 def version(path):
@@ -90,6 +96,21 @@ def decode(kind, p):
     elif kind == 0x12:
         m["time_ms"], m["count"] = struct.unpack_from("<II", p)
         m["bytes"] = p[8:].hex()
+    elif kind == 0x07:
+        lat, lon, alt, m["accuracy_m"], m["fix_unix_ms"] = struct.unpack_from("<iihHQ", p)
+        m["lat"], m["lon"] = lat / 1e7, lon / 1e7
+        m["alt_m"] = None if alt == -32768 else alt
+    elif kind == 0x13:
+        (m["time_ms"], m["count"], m["freq_hz"], m["sf"], m["bw_hz"], m["cr"], sync, inv,
+         m["rssi"], snr_q, crc) = struct.unpack_from("<IIIBIBBBhbB", p)
+        m.update(sync=f"{sync:02x}", inverted_iq=bool(inv), snr=snr_q / 4, crc=CRC.get(crc, crc))
+        payload = p[24:]
+        m["bytes"] = payload.hex()
+        if crc != 1:
+            decoded = (lora.decode_meshtastic(payload) if sync == 0x2B
+                       else lora.decode_lorawan(payload) if sync == 0x34 else None)
+            if decoded:
+                m["decoded"] = decoded
     else:
         m["raw"] = p.hex()
     return m
@@ -182,6 +203,12 @@ def text(files, clock, spectra):
         elif typ == "capture":
             pulses = m.pop("pulses_us")
             print(f"{when} capture {json.dumps(m)} pulses {len(pulses)}")
+        elif typ == "lora":
+            what = m.get("decoded", {}).get("summary", m["bytes"])
+            print(f"{when} lora {m['freq_hz'] / 1e6:.3f} SF{m['sf']} {m['rssi']} dBm "
+                  f"SNR {m['snr']} crc {m['crc']}: {what}")
+        elif typ == "position":
+            print(f"{when} position {m['lat']:.6f}, {m['lon']:.6f} ±{m['accuracy_m']} m")
         else:
             print(f"{when} {typ} {json.dumps(m)}")
 

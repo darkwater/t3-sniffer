@@ -60,6 +60,12 @@
   #rec span { flex: 1; color: var(--dim); }
   #rec span.on { color: var(--bad); }
   #rec button { min-height: 32px; padding: 4px 10px; font-size: 13px; }
+  #gps { display: flex; gap: 8px; align-items: center; font-size: 13px; margin-top: 8px; flex-wrap: wrap; }
+  #gps span { flex: 1 1 100%; }
+  #gps button { min-height: 32px; padding: 4px 10px; font-size: 13px; }
+  label.inline { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text); }
+  label.inline input { width: auto; min-height: 0; }
+  .item .sub { font-size: 13px; margin-top: 4px; word-break: break-word; }
   canvas { display: block; width: 100%; touch-action: none; }
   #spectrum { height: 180px; }
   #waterfall { height: 220px; margin-top: 4px; image-rendering: pixelated; }
@@ -101,6 +107,7 @@
       <button data-tab="sweep">Sweep</button>
       <button data-tab="raw">Raw</button>
       <button data-tab="iohome">io-home</button>
+      <button data-tab="lora">LoRa</button>
     </div>
     <div data-pane="survey" class="row">
       <label>From MHz<input id="sv-from" inputmode="decimal" value="863"></label>
@@ -127,6 +134,15 @@
       <span class="dim">io-homecontrol 1W frames on 868.95 MHz</span>
       <button id="io-go" class="primary">Listen</button>
     </div>
+    <div data-pane="lora" class="hidden">
+      <div class="row">
+        <label>MHz<input id="lora-freq" inputmode="decimal" value="869.525"></label>
+        <label>SF<input id="lora-sf" inputmode="numeric" value="11"></label>
+        <label>BW kHz<input id="lora-bw" inputmode="decimal" value="250"></label>
+        <label>Sync<input id="lora-sync" class="mono" value="2b"></label>
+        <button id="lora-go" class="primary">Listen</button>
+      </div>
+    </div>
     <div class="chips" id="presets">
       <button data-cmd="survey 863 870">Survey 868</button>
       <button data-cmd="sweep 863 870">868 band</button>
@@ -137,6 +153,9 @@
       <button data-cmd="raw 868.3 fsk 100">868.3 FSK</button>
       <button data-cmd="raw 868.35 ook 50">FS20 OOK</button>
       <button data-cmd="iohome">io-homecontrol</button>
+      <button data-cmd="lora meshtastic">Meshtastic</button>
+      <button data-cmd="lora meshcore">MeshCore</button>
+      <button data-cmd="lora lorawan">LoRaWAN 868.1</button>
     </div>
     <details>
       <summary>Command line</summary>
@@ -147,6 +166,9 @@
     </details>
     <div id="mode"></div>
     <div id="rec"><span id="rec-text">SD card: …</span><button id="rec-toggle" class="hidden"></button></div>
+    <div id="gps"><span id="gps-text" class="dim">Location: not shared</span>
+      <button id="gps-now">Store location</button>
+      <label class="inline"><input type="checkbox" id="gps-auto"> every 5 min</label></div>
   </section>
 
   <section id="spec-panel" class="hidden">
@@ -165,6 +187,11 @@
     <div class="list" id="captures"></div>
   </section>
 
+  <section id="lora-panel" class="hidden">
+    <h2>LoRa packets <span id="lora-count" class="dim"></span></h2>
+    <div class="list" id="lora-list"></div>
+  </section>
+
   <section id="frame-panel" class="hidden">
     <h2>Frames <span id="frame-count" class="dim"></span></h2>
     <div class="list mono" id="frames"></div>
@@ -179,6 +206,7 @@
 <script type="module">
 import { SERVICE, COMMAND, EVENTS, PROTOCOL, Reassembler } from "./protocol.js";
 import { decode as decodeBuva, describe as describeBuva } from "./buva.js";
+import { decodeMeshtastic, decodeLorawan } from "./lora.js";
 
 const $ = (id) => document.getElementById(id);
 const PAGE_REV = "dev"; // the Pages workflow puts the commit here
@@ -299,6 +327,8 @@ function handle(msg) {
     case "capture": return onCapture(msg);
     case "frame": return onFrame(msg);
     case "rec": return onRec(msg);
+    case "lora": return onLora(msg);
+    case "position": return onPosition(msg);
     case "version": return onVersion(msg);
   }
 }
@@ -338,6 +368,14 @@ function onMode(command) {
   $("spec-panel").classList.toggle("hidden", kind !== "sweep" && kind !== "survey");
   $("cap-panel").classList.toggle("hidden", kind !== "raw" && kind !== "survey");
   $("frame-panel").classList.toggle("hidden", kind !== "iohome");
+  $("lora-panel").classList.toggle("hidden", kind !== "lora");
+  if (kind === "lora") {
+    const presets = { meshtastic: ["869.525", "11", "250", "2b"], meshcore: ["869.618", "8", "62.5", "12"], lorawan: ["868.1", "7", "125", "34"] };
+    [$("lora-freq").value, $("lora-sf").value, $("lora-bw").value, $("lora-sync").value] = presets[args[0]] ?? args;
+    $("lora-list").replaceChildren();
+    loraCount = 0;
+    $("lora-count").textContent = "";
+  }
   if (kind === "sweep" || kind === "survey") {
     const p = kind === "sweep" ? "sw" : "sv";
     [$(`${p}-from`).value, $(`${p}-to`).value] = args;
@@ -368,6 +406,7 @@ function showTab(name) {
 
 $("tabs").onclick = (e) => { if (e.target.dataset.tab) showTab(e.target.dataset.tab); };
 $("presets").onclick = (e) => { if (e.target.dataset.cmd) send(e.target.dataset.cmd); };
+$("lora-go").onclick = () => send(`lora ${["freq", "sf", "bw", "sync"].map((k) => $(`lora-${k}`).value.trim()).join(" ")}`);
 $("sv-go").onclick = () => send(`survey ${$("sv-from").value.trim()} ${$("sv-to").value.trim()}`);
 $("sw-go").onclick = () => send(`sweep ${$("sw-from").value.trim()} ${$("sw-to").value.trim()}`);
 $("raw-go").onclick = () => {
@@ -603,6 +642,67 @@ function drawPulses(canvas, c) {
 // ---------------------------------------------------------------- io-homecontrol frames
 
 let frameCount = 0;
+
+let loraCount = 0;
+
+async function onLora(p) {
+  loraCount++;
+  $("lora-count").textContent = `(${loraCount})`;
+  const item = document.createElement("div");
+  item.className = "item";
+  const head = document.createElement("div");
+  head.className = "head mono";
+  head.innerHTML = `<b>#${p.count}</b><span>${(p.timeMs / 1000).toFixed(1)} s</span><span>${p.rssi} dBm</span>` +
+    `<span>SNR ${p.snr.toFixed(1)}</span><span>${p.bytes.length} bytes</span><span class="dim">CR 4/${p.cr}</span>` +
+    `<span class="${p.crc === "ok" ? "ok" : p.crc === "BAD" ? "bad" : "dim"}">CRC ${p.crc}</span>`;
+  item.append(head);
+  const sub = document.createElement("div");
+  sub.className = "sub";
+  item.append(sub);
+  const hex = document.createElement("div");
+  hex.className = "sub mono dim";
+  hex.textContent = Array.from(p.bytes, (x) => x.toString(16).padStart(2, "0")).join(" ");
+  item.append(hex);
+  const list = $("lora-list");
+  list.prepend(item);
+  while (list.children.length > MAX_FRAMES) list.lastChild.remove();
+  if (p.crc === "BAD") { sub.textContent = "CRC error"; return; }
+  try {
+    const d = p.sync === 0x2b ? await decodeMeshtastic(p.bytes) : p.sync === 0x34 ? decodeLorawan(p.bytes) : null;
+    sub.textContent = d?.summary ?? "";
+  } catch (e) {
+    sub.textContent = `decode: ${e.message}`;
+  }
+}
+
+// ---------------------------------------------------------------- location
+
+let gpsTimer = null;
+
+function onPosition(p) {
+  $("gps-text").textContent = `Location stored: ${p.lat.toFixed(5)}, ${p.lon.toFixed(5)} ±${p.accuracy} m`;
+}
+
+function storeLocation() {
+  if (!navigator.geolocation) { $("gps-text").textContent = "Location: not available in this browser"; return; }
+  $("gps-text").textContent = "Location: getting a fix…";
+  navigator.geolocation.getCurrentPosition(
+    (pos) => {
+      const c = pos.coords;
+      const alt = c.altitude == null ? "" : ` ${Math.round(c.altitude)}`;
+      send(`pos ${c.latitude.toFixed(7)} ${c.longitude.toFixed(7)} ${Math.round(c.accuracy)} ${Math.round(pos.timestamp)}${alt}`);
+    },
+    (e) => { $("gps-text").textContent = `Location: ${e.message}`; },
+    { enableHighAccuracy: true, timeout: 30000, maximumAge: 10000 },
+  );
+}
+
+$("gps-now").onclick = storeLocation;
+$("gps-auto").onchange = () => {
+  clearInterval(gpsTimer);
+  gpsTimer = $("gps-auto").checked ? setInterval(() => commandChar && storeLocation(), 5 * 60 * 1000) : null;
+  if ($("gps-auto").checked) storeLocation();
+};
 
 function onFrame(f) {
   frameCount++;

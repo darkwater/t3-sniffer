@@ -5,6 +5,7 @@
 //! - `raw`: captures the demodulated signal (pulse timings) at one frequency whenever the RSSI
 //!   crosses a threshold, and guesses the symbol rate. Works without knowing the protocol.
 //! - `iohome`: logs every io-homecontrol 1W frame.
+//! - `lora`: LoRa packets on one channel (Meshtastic, MeshCore, LoRaWAN presets).
 //! - `survey` (the default): sweeps, and captures whatever shows up like `raw`, with its
 //!   frequency. For exploring unattended.
 //!
@@ -49,7 +50,7 @@ use screen::Screen;
 use t3::{
     board::{Board, Radio},
     console::LineReader,
-    sx1276::{Modulation, RadioConfig},
+    sx1276::{LoraConfig, Modulation, RadioConfig},
 };
 
 use crate::{
@@ -60,6 +61,7 @@ use crate::{
 
 mod ble;
 mod link;
+mod lora;
 mod oled;
 mod raw;
 mod record;
@@ -76,9 +78,14 @@ commands:
                                        (default fsk, 100 kHz, noise floor + 12 dB)
   iohome                               io-homecontrol 1W frames on 868.95
   survey [<from MHz> <to MHz>]         sweep, and capture whatever shows up (default 863-870)
+  lora meshtastic|meshcore|lorawan     LoRa packets with a preset's settings, or:
+  lora <MHz> <sf> <bw kHz> [<sync hex>] [inv]
+                                       (sync default 12; inv: inverted IQ, LoRaWAN downlinks)
   <empty line>                         restart the current mode (clears peak hold)
   rec [on|off]                         SD card recording status, or switch it
-  time <unix ms> [<UTC offset min>]    set the clock (the web page does this on connect)";
+  time <unix ms> [<UTC offset min>]    set the clock (the web page does this on connect)
+  pos <lat> <lon> <accuracy m> <fix unix ms> [<alt m>]
+                                       record a position (the web page sends the phone's)";
 
 /// How long to wait at boot for the SD card's saved config.
 const BOOT_CONFIG_WAIT: Duration = Duration::from_secs(3);
@@ -91,6 +98,7 @@ enum Command {
     Restart,
     Rec(Option<bool>),
     Time { unix_ms: u64, tz_min: i16 },
+    Pos { lat_e7: i32, lon_e7: i32, accuracy_m: u16, alt_m: Option<i16>, fix_unix_ms: u64 },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -99,6 +107,7 @@ enum Mode {
     Raw(RawConfig),
     IoHome,
     Survey(SweepConfig),
+    Lora(LoraConfig),
 }
 
 #[allow(
@@ -180,6 +189,10 @@ async fn sniff(mut radio: Radio, dio2: GPIO32<'static>, uart0: UART0<'static>, u
                     }
                     say!("{}", record::status_line());
                 }
+                Some(Command::Pos { lat_e7, lon_e7, accuracy_m, alt_m, fix_unix_ms }) => {
+                    record::set_position(lat_e7, lon_e7, alt_m, accuracy_m, fix_unix_ms);
+                    say!("Position: {} {} ±{accuracy_m} m", Deg(lat_e7), Deg(lon_e7));
+                }
                 Some(Command::Time { unix_ms, tz_min }) => {
                     record::set_clock(unix_ms, tz_min);
                     say!("Clock set: {unix_ms} ms, UTC{tz_min:+} min");
@@ -206,6 +219,7 @@ async fn run(mode: Mode, radio: &mut Radio, dio2: &mut Input<'_>) -> ! {
         Mode::Raw(config) => raw::run(config, radio, dio2).await,
         Mode::IoHome => iohome(radio).await,
         Mode::Survey(config) => survey::run(config, radio, dio2).await,
+        Mode::Lora(config) => lora::run(config, radio).await,
     }
 }
 
@@ -249,6 +263,7 @@ fn command(mode: &Mode) -> alloc::string::String {
         }
         Mode::IoHome => "iohome".into(),
         Mode::Survey(c) => format!("survey {} {}", Mhz6(c.from_hz), Mhz6(c.to_hz)),
+        Mode::Lora(c) => lora::command(c),
     }
 }
 
@@ -264,6 +279,7 @@ fn parse(line: &str) -> Option<Command> {
             Some("off") => Some(false),
             Some(_) => return None,
         }),
+        "pos" => parse_pos(&mut words)?,
         "time" => Command::Time {
             unix_ms: words.next()?.parse().ok()?,
             tz_min: words.next().map_or(Some(0), |w| w.parse().ok())?,
@@ -280,6 +296,7 @@ fn parse_mode<'a>(first: &str, words: &mut impl Iterator<Item = &'a str>) -> Opt
     let mode = match first {
         "sweep" => Mode::Sweep(parse_range(words)?),
         "survey" => Mode::Survey(parse_range(words)?),
+        "lora" => Mode::Lora(parse_lora(words)?),
         "raw" => {
             let mut config = RawConfig::new(parse_mhz(words.next()?)?);
             for word in words.by_ref() {
@@ -298,6 +315,66 @@ fn parse_mode<'a>(first: &str, words: &mut impl Iterator<Item = &'a str>) -> Opt
     Some(mode)
 }
 
+/// A preset's name, or `<MHz> <sf> <bw kHz> [<sync hex>] [inv]`.
+fn parse_lora<'a>(words: &mut impl Iterator<Item = &'a str>) -> Option<LoraConfig> {
+    let first = words.next()?;
+    if let Some((_, preset)) = lora::PRESETS.iter().find(|(name, _)| *name == first) {
+        return Some(*preset);
+    }
+    let mut config = LoraConfig {
+        freq_hz: parse_mhz(first)?,
+        sf: words.next()?.parse().ok().filter(|sf| (6..=12).contains(sf))?,
+        bw_hz: parse_decimal(words.next()?, 1000)?,
+        cr: 5,
+        sync: 0x12,
+        preamble: 8,
+        invert_iq: false,
+    };
+    for word in words {
+        match word {
+            "inv" => config.invert_iq = true,
+            _ => config.sync = u8::from_str_radix(word.trim_start_matches("0x"), 16).ok()?,
+        }
+    }
+    Some(config)
+}
+
+/// `<lat> <lon> <accuracy m> <fix unix ms> [<alt m>]`; metres may have decimals.
+fn parse_pos<'a>(words: &mut impl Iterator<Item = &'a str>) -> Option<Command> {
+    let metres = |w: &str| w.split('.').next()?.parse::<i32>().ok();
+    Some(Command::Pos {
+        lat_e7: parse_deg(words.next()?)?,
+        lon_e7: parse_deg(words.next()?)?,
+        accuracy_m: metres(words.next()?)?.clamp(0, u16::MAX as i32) as u16,
+        fix_unix_ms: words.next()?.parse().ok()?,
+        alt_m: match words.next() {
+            None => None,
+            Some(w) => Some(metres(w)?.clamp(i16::MIN as i32 + 1, i16::MAX as i32) as i16),
+        },
+    })
+}
+
+/// `52.0907` → degrees × 10⁷.
+fn parse_deg(word: &str) -> Option<i32> {
+    let (negative, word) = match word.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, word),
+    };
+    let e7 = parse_decimal(word, 10_000_000)? as i32;
+    (e7 <= 1_800_000_000).then_some(if negative { -e7 } else { e7 })
+}
+
+/// Degrees × 10⁷ as decimal degrees.
+struct Deg(i32);
+
+impl core::fmt::Display for Deg {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let sign = if self.0 < 0 { "-" } else { "" };
+        let abs = self.0.unsigned_abs();
+        write!(f, "{sign}{}.{:07}", abs / 10_000_000, abs % 10_000_000)
+    }
+}
+
 /// Nothing (the default range) or `<from MHz> <to MHz>`.
 fn parse_range<'a>(words: &mut impl Iterator<Item = &'a str>) -> Option<SweepConfig> {
     match (words.next(), words.next()) {
@@ -312,15 +389,24 @@ fn parse_range<'a>(words: &mut impl Iterator<Item = &'a str>) -> Option<SweepCon
 
 /// `868`, `868.3`, `868.95` → Hz. Only plausible frequencies for this board (137–1020 MHz).
 fn parse_mhz(word: &str) -> Option<u32> {
+    let hz = parse_decimal(word, 1_000_000)?;
+    (137_000_000..=1_020_000_000).contains(&hz).then_some(hz)
+}
+
+/// A non-negative decimal number times `unit` (a power of ten): `62.5`, 1000 → 62500.
+fn parse_decimal(word: &str, unit: u32) -> Option<u32> {
     let (int, frac) = word.split_once('.').unwrap_or((word, ""));
-    if frac.len() > 6 || !frac.bytes().all(|b| b.is_ascii_digit()) {
+    if !frac.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    let mut hz = int.parse::<u32>().ok()?.checked_mul(1_000_000)?;
-    let mut scale = 100_000;
+    let mut value = int.parse::<u32>().ok()?.checked_mul(unit)?;
+    let mut scale = unit / 10;
     for digit in frac.bytes() {
-        hz += (digit - b'0') as u32 * scale;
+        if scale == 0 {
+            return None; // more decimals than the unit has
+        }
+        value = value.checked_add((digit - b'0') as u32 * scale)?;
         scale /= 10;
     }
-    (137_000_000..=1_020_000_000).contains(&hz).then_some(hz)
+    Some(value)
 }

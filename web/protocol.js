@@ -5,7 +5,7 @@ export const COMMAND = "a523ce9b-1af4-4038-a1af-2c44469fac3f";
 export const EVENTS = "a523ce9b-1af4-4038-a1af-2c44469fac40";
 
 /** The firmware's `link::PROTOCOL` this page speaks. */
-export const PROTOCOL = 3;
+export const PROTOCOL = 4;
 
 const END = ["", "buffer full", "timed out"];
 const REC_STATES = ["no card", "recording", "off", "card error"];
@@ -78,6 +78,33 @@ export function parse(m) {
       };
     case 0x06:
       return { type: "version", protocol: v.getUint16(1, true), firmware: text.decode(m.subarray(3)) };
+    case 0x07: {
+      const alt = v.getInt16(9, true);
+      return {
+        type: "position",
+        lat: v.getInt32(1, true) / 1e7,
+        lon: v.getInt32(5, true) / 1e7,
+        alt: alt === -32768 ? null : alt,
+        accuracy: v.getUint16(11, true),
+        fixMs: Number(v.getBigUint64(13, true)),
+      };
+    }
+    case 0x13:
+      return {
+        type: "lora",
+        timeMs: v.getUint32(1, true),
+        count: v.getUint32(5, true),
+        freqHz: v.getUint32(9, true),
+        sf: m[13],
+        bwHz: v.getUint32(14, true),
+        cr: m[18],
+        sync: m[19],
+        invertedIq: m[20] !== 0,
+        rssi: v.getInt16(21, true),
+        snr: v.getInt8(23) / 4,
+        crc: ["ok", "BAD", "none"][m[24]] ?? `crc ${m[24]}`,
+        bytes: m.slice(25),
+      };
     case 0x10: {
       const fromHz = v.getUint32(1, true);
       const toHz = v.getUint32(5, true);

@@ -6,7 +6,7 @@ State and working agreements for this repo, written 2026-12-02 so work can resum
 
 - **Claude owns this repo's code and git history.** The user won't read the code: commit finished, working steps without asking, with clean messages. Pushing to `origin` (github:darkwater/t3-sniffer) is allowed without asking; ask before creating other remotes.
 - **Never install anything on the user's system** (cargo install, espup, pip, packages). Say what's needed and let them run it (`! <cmd>`).
-- **Ask before any 868 MHz transmission** (firmware that keys the SX1276 TX). Receive-only firmware can be built and flashed freely. BLE advertising (2.4 GHz) was accepted as part of the phone UI.
+- **Ask before any 868 MHz transmission** (firmware that keys the SX1276 TX), except LoRa: on 2026-12-03 the user said sending a bit on LoRa is "fine as long as you're not being a bad rf citizen" (so: legal power, the sub-band's duty cycle, 1% on 868.0–868.6 and 10% on 869.4–869.65, no flooding shared channels like Meshtastic's). Receive-only firmware can be built and flashed freely. BLE advertising (2.4 GHz) was accepted as part of the phone UI.
 - Refer to serial ports by `/dev/serial/by-id/…`, never `/dev/ttyACM*` (numbering is unstable; other serial devices are plugged in).
 - Raw capture logs stay local (`captures/` is gitignored); never commit them.
 - Report results in terms of what the device does, not code.
@@ -27,6 +27,9 @@ Done:
 - Web page tested on the iPhone in Bluefy (2026-12-02): works.
 - SD card recording (`record.rs`, `oled.rs`, `tools/rec.py`): works on the board (4 GB card, 20 MHz, 10 min runs without errors, clock sync from the phone, `CONFIG.TXT` replay). Not yet tested: card pulled mid-run, `tools/rec.py` on a real card.
 - The sniffer task runs in an `InterruptExecutor` (priority 1), so it preempts the SD writer, which blocks for up to ~280 ms when the card is busy. Verified: the sweep wasn't held up during those.
+- `lora` mode with Meshtastic/MeshCore/LoRaWAN presets, Meshtastic decoding (default key) and LoRaWAN headers in `web/lora.js` and `tools/lora.py` (pure-Python AES, checked against the FIPS-197 vector; LongFast's channel hash comes out as 8, the known value). Decoders only tested on packets built by the test itself: no real Meshtastic or LoRaWAN packet received yet.
+- Phone location: page buttons send `pos`, recorded as a position message; manual or every 5 min, off by default (the user asked for that). `pos` tested over serial.
+- The user plans to take it on the bus home on 2026-12-03 (survey and/or `lora meshtastic`), powered from their phone: the first real-world data. Nothing at the office desk: no LoRa packets in 5 min on Meshtastic, very little in survey.
 - `survey` mode (2026-12-03), the default: the user's goal is passively exploring what's on 868 wherever they go, storing as much as practical. Tested only where the board was then (an office? the Buva wasn't in range and almost nothing transmitted), so the capture side has barely been exercised on real traffic.
 - `docs/protocols.md`: survey of what's receivable on 863–870 MHz in NL, with preset ideas.
 
@@ -34,7 +37,7 @@ Hosting: `web/` is deployed to GitHub Pages at https://darkwater.github.io/t3-sn
 
 Next steps:
 1. Survey on real traffic (at home: Buva, neighbours): are bursts caught, are the frequencies right, is the floor/margin tuning OK. Then `tools/rec.py` on the card. The user runs it from their phone's battery; the concern for long runs is SD space (fine: ~7–15 MB/h).
-2. A `lora` mode: SX1276 LoRa receive, one SF/BW/sync at a time, then CAD scanning across SF7–12. Presets from `docs/protocols.md` (LoRaWAN 868.1/.3/.5 sync 0x34, RX2 869.525 inverted IQ, Meshtastic 869.525 SF11/BW250 sync 0x2B, MeshCore 869.618 SF8/BW62.5).
+2. LoRa: check the decoders against real packets; LoRaWAN CAD scanning across SF7–12 (and the other channels); MeshCore packet decoding.
 3. FSK packet-mode presets (wM-Bus T1/C1 on 868.95, weather stations on 868.3 sync 2DD4, Itho, Z-Wave), with decoders in the page.
 4. Buva (paused, see README "Buva RF"): measure FSK deviation from the panel's 60 s refresh; transmitting `set 4` needs the user's permission first.
 

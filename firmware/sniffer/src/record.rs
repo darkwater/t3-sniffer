@@ -141,6 +141,17 @@ pub fn set_clock(unix_ms: u64, tz_min: i16) {
     link::send(clock_message(&clock));
 }
 
+/// A GPS fix from the client: degrees × 10⁷, metres, and when the phone got it.
+pub fn set_position(lat_e7: i32, lon_e7: i32, alt_m: Option<i16>, accuracy_m: u16, fix_unix_ms: u64) {
+    let mut msg = link::message(link::POSITION, 20);
+    msg.put_u32(lat_e7 as u32);
+    msg.put_u32(lon_e7 as u32);
+    msg.put_i16(alt_m.unwrap_or(i16::MIN));
+    msg.put_u16(accuracy_m);
+    msg.put_u64(fix_unix_ms);
+    link::send(msg);
+}
+
 pub fn clock_set() -> bool {
     CLOCK.lock(|c| c.get().is_some())
 }

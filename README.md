@@ -73,15 +73,18 @@ rec [on|off]                         SD card recording status, or switch it
 time <unix ms> [<UTC offset min>]    set the clock (the web page does this on connect)
 ```
 
-## LoRa (planned)
+## LoRa
 
-The SX1276 receives LoRa, but only one spreading factor, bandwidth and sync word at a time (it's not a multi-channel gateway chip), so unlike `raw` it can't decode blind. Plan:
+`lora` receives LoRa packets on one channel: the SX1276 listens for one spreading factor, bandwidth and sync word at a time (it's not a multi-channel gateway chip). Every packet goes to the phone and the card whole, with RSSI, SNR, the header's coding rate and the CRC status; the page and `tools/rec.py` decode them (`web/lora.js`, `tools/lora.py`, the same logic twice).
 
-- A `lora <MHz> [sf] [bw] [sync]` mode: explicit header, log payload + RSSI/SNR + CRC status + header CR.
-- Without a fixed SF: step through SF7–12 with CAD (channel activity detection) and lock on to whatever answers.
-- Sync word is a hardware filter: `0x34` LoRaWAN, `0x12` private, `0x2B` Meshtastic.
-- EU868 channels to start with: 868.1 / 868.3 / 868.5 (LoRaWAN), 869.525 (Meshtastic EU default, 250 kHz).
-- `sweep` already shows LoRa as energy, which is enough to find activity.
+- Presets: `lora meshtastic` (869.525, SF11, 250 kHz, sync `2b`: the EU default LongFast channel), `lora meshcore` (869.618, SF8, 62.5 kHz, sync `12`, unverified), `lora lorawan` (868.1, SF7, 125 kHz, sync `34`).
+- Meshtastic: the 16-byte header is clear (from, to, packet id, hops, channel hash). Channels using the public default key (all the presets' names) get decrypted (AES-CTR) and their text, position, node info, telemetry and traceroutes decoded. Others show as "own key".
+- LoRaWAN: the headers are clear (message type, DevAddr and so which network, frame counter, port; DevEUI in join requests); payloads are encrypted per device. Only one SF at a time for now: a CAD scan across SF7–12 would catch more.
+- `survey` sees LoRa as energy (frequency, strength, duration) but can't decode it.
+
+## Location
+
+The page can send the phone's GPS position to the board (`pos …`), which records it with everything else: "Store location" once, or "every 5 min" while connected. Off unless asked for.
 
 ## Buva RF (BoxStream ventilation)
 
