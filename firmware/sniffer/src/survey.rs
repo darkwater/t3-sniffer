@@ -17,14 +17,18 @@
 //! - Captures use FSK demodulation; OOK signals come out as noise in the pulses, but still get
 //!   their frequency, strength and duration recorded.
 //! - LoRa comes out of the FSK demodulator as a telltale pattern: the chirps' sweep crosses
-//!   the slicer about once per symbol, so most longer pulses are around half a symbol long.
-//!   When a capture looks like that, the survey follows it: the radio switches to LoRa on the
+//!   the slicer about twice per symbol, so the longer pulses are of similar length and their
+//!   pattern repeats once per symbol (see [`chirp_symbol_us`]). When a capture looks like
+//!   that, the survey follows it: the radio switches to LoRa on the
 //!   nearest standard channel, with a spreading factor and bandwidth that fit the symbol time
 //!   and the LoRaWAN sync word first, and listens for a few seconds (longer while packets come
 //!   in: such devices tend to send in bursts). Settings that worked are remembered per channel;
 //!   otherwise the next follow there tries the next combination. See [`Follow`].
 //! - The detailed spectrum takes ~60 ms, during which bursts are only seen if they're strong
 //!   enough to stand out in the narrow sweep too, so it's done every [`SPECTRUM_INTERVAL`].
+//! - The capture bandwidth's noise floor, which sets where captures start and end, is measured
+//!   again every [`CAPTURE_FLOOR_INTERVAL`]: on the move it changes by 10 dB and more. A
+//!   capture only starts when two readings in a row are above the start threshold.
 
 use alloc::{vec, vec::Vec};
 
@@ -53,6 +57,8 @@ const CAPTURE_BW_HZ: u32 = 100_000;
 /// Locating a signal within a step: positions this far apart, measured at the capture bandwidth.
 const LOCATE_STEP_HZ: u32 = 100_000;
 const LOCATE_DWELL: Duration = Duration::from_micros(200);
+/// Between the two readings that must both be above the start threshold for a capture.
+const START_CONFIRM: Duration = Duration::from_micros(100);
 /// A capture ends when the RSSI falls to this far above the capture bandwidth's noise floor.
 const END_MARGIN_DB: i16 = 6;
 /// Don't look into the same step again for this long, so a long transmission doesn't keep the
@@ -65,6 +71,11 @@ const FLOOR_RISE: i32 = 1;
 /// Rounds per floor update: rising by 1/16 dB per ~50 ms is ~1.2 dB/s.
 const FLOOR_ROUNDS: u32 = 16;
 const SPECTRUM_INTERVAL: Duration = Duration::from_millis(250);
+/// The capture bandwidth's noise floor is measured again this often (~13 ms each), since it
+/// changes with the surroundings, especially on the move.
+const CAPTURE_FLOOR_INTERVAL: Duration = Duration::from_secs(10);
+/// A change of the capture end threshold this big is logged.
+const CAPTURE_FLOOR_LOG_DB: i16 = 3;
 
 /// Per-frequency noise floors with the update rule above.
 struct Floors(Option<Vec<i32>>);
@@ -135,7 +146,14 @@ struct FollowChannel {
 }
 
 /// The symbol time a chirp-looking capture suggests, if it looks like one: most pulses of 60 µs
-/// and up within 35% of their median, which is about half a symbol.
+/// and up within 35% of their median.
+///
+/// Each chirp crosses the slicer where its sweep passes the capture frequency and again where
+/// it wraps around, so the level repeats once per symbol. How a symbol splits into high and low
+/// depends on how far off the channel the capture is (centred: about half and half; off by more
+/// than half the bandwidth: one long pulse and a glitch), so the symbol time is taken as the
+/// median distance between starts of long pulses of the same level, the level with the most
+/// long-pulse time.
 fn chirp_symbol_us(pulses: &[u32]) -> Option<u32> {
     let mut long: Vec<u32> = pulses.iter().copied().filter(|&p| p >= 60).collect();
     if long.len() < 12 {
@@ -144,7 +162,27 @@ fn chirp_symbol_us(pulses: &[u32]) -> Option<u32> {
     long.sort_unstable();
     let median = long[long.len() / 2];
     let near = long.iter().filter(|&&p| p * 100 >= median * 65 && p * 100 <= median * 135).count();
-    (near * 10 >= long.len() * 6).then_some(median * 2)
+    if near * 10 < long.len() * 6 {
+        return None;
+    }
+
+    let mut starts: [Vec<u32>; 2] = [Vec::new(), Vec::new()];
+    let mut total = [0u32; 2];
+    let mut t = 0u32;
+    for (i, &p) in pulses.iter().enumerate() {
+        if p >= 60 {
+            starts[i % 2].push(t);
+            total[i % 2] += p;
+        }
+        t += p;
+    }
+    let starts = if total[0] >= total[1] { &starts[0] } else { &starts[1] };
+    let mut gaps: Vec<u32> = starts.windows(2).map(|w| w[1] - w[0]).collect();
+    if gaps.is_empty() {
+        return None;
+    }
+    gaps.sort_unstable();
+    Some(gaps[gaps.len() / 2])
 }
 
 /// (SF, bandwidth) pairs whose symbol time is within 50% of `symbol_us`, closest first. The
@@ -221,6 +259,8 @@ pub async fn run(config: SweepConfig, radio: &mut Radio, dio2: &mut Input<'_>) -
     let mut rounds = 0;
     let mut spectrum = vec![0i16; BINS];
     let mut last_spectrum = Instant::MIN;
+    let mut last_capture_floor = Instant::now();
+    let mut logged_threshold = survey.end_threshold;
     loop {
         survey.radio.set_continuous(WATCH_BW_HZ, false);
         for (i, &freq) in steps.iter().enumerate() {
@@ -252,6 +292,15 @@ pub async fn run(config: SweepConfig, radio: &mut Radio, dio2: &mut Input<'_>) -
             crate::sweep::send_spectrum(&survey.config, &spectrum);
             crate::oled::send(screen::Event::Spectrum(spectrum.clone()));
         }
+
+        if last_capture_floor.elapsed() >= CAPTURE_FLOOR_INTERVAL {
+            last_capture_floor = Instant::now();
+            survey.end_threshold = survey.capture_floor().await + END_MARGIN_DB;
+            if survey.end_threshold.abs_diff(logged_threshold) >= CAPTURE_FLOOR_LOG_DB as u16 {
+                logged_threshold = survey.end_threshold;
+                crate::say!("Captures now until below {} dBm", survey.end_threshold);
+            }
+        }
     }
 }
 
@@ -279,9 +328,15 @@ impl Survey<'_, '_> {
         self.radio.retune(best);
         Timer::after(LOCATE_DWELL).await;
         let time = Instant::now().as_millis();
+        // Two readings in a row, so a noise peak doesn't start a capture.
+        let start = self.end_threshold + raw::HYSTERESIS_DB;
         let rssi = self.radio.rssi();
-        if rssi < self.end_threshold + raw::HYSTERESIS_DB {
+        if rssi < start {
             return (false, None); // gone already
+        }
+        Timer::after(START_CONFIRM).await;
+        if self.radio.rssi() < start {
+            return (false, None);
         }
         let (radio, dio2, threshold) = (&mut *self.radio, &*self.dio2, self.end_threshold);
         let capture = critical_section::with(|_| raw::capture(radio, dio2, threshold));
