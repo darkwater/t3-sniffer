@@ -147,14 +147,15 @@ fn chirp_symbol_us(pulses: &[u32]) -> Option<u32> {
     (near * 10 >= long.len() * 6).then_some(median * 2)
 }
 
-/// (SF, bandwidth) pairs whose symbol time is within 35% of `symbol_us`, closest first.
+/// (SF, bandwidth) pairs whose symbol time is within 50% of `symbol_us`, closest first. The
+/// estimate is rough (two captures of what was probably the same device: 580 and 372 µs).
 fn lora_candidates(symbol_us: u32) -> Vec<(u8, u32)> {
     let mut out: Vec<(u8, u32, u32)> = Vec::new();
     for bw in [125_000u32, 250_000, 62_500, 500_000] {
         for sf in 7..=12u8 {
             let t = ((1u64 << sf) * 1_000_000 / bw as u64) as u32;
             let diff = t.abs_diff(symbol_us);
-            if diff * 100 <= symbol_us * 35 {
+            if diff * 100 <= symbol_us * 50 {
                 out.push((sf, bw, diff));
             }
         }
