@@ -30,6 +30,7 @@ KINDS = {
     0x03: "clock",
     0x04: "rec_status",
     0x05: "session",
+    0x06: "version",
     0x10: "spectrum",
     0x11: "capture",
     0x12: "frame",

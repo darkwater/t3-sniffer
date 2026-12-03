@@ -49,4 +49,5 @@ Next steps:
 - Raw capture disables interrupts for up to 500 ms per capture; BLE survived this in testing (captures are usually ~5 ms).
 - embedded-sdmmc 0.9's `VolumeManager::device()` returns the time source type, not the closure's: unusable. Initialize the card (`num_bytes()`) and set the SPI clock on the `SdCard` before building the `VolumeManager`.
 - The capture message header is 20 bytes; the web page used 25 as the pulse offset until 2026-12-03.
+- Any incompatible change to link messages or commands: bump `PROTOCOL` in `link.rs` and `web/protocol.js` together (the page warns on mismatch). The page is deployed on push, the firmware only when flashed, so they drift.
 - The repo has two Cargo workspaces: host (`screen`) at the root, xtensa (`firmware/`). Host checks: `cargo +nightly build -p screen`; JS: `node web/test-buva.mjs …` (see README).

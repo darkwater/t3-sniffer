@@ -76,6 +76,7 @@
   #log { max-height: 40vh; overflow-y: auto; white-space: pre-wrap; word-break: break-all; }
   #empty { color: var(--dim); text-align: center; padding: 24px 8px; }
   details summary { cursor: pointer; color: var(--dim); font-size: 13px; margin-top: 8px; }
+  #version-warning { border-color: var(--warn); color: var(--warn); font-size: 14px; }
   .hidden { display: none !important; }
 </style>
 </head>
@@ -91,6 +92,8 @@
     <p>Connect to the sniffer over Bluetooth.</p>
     <p class="dim" id="support"></p>
   </div>
+
+  <section id="version-warning" class="hidden"></section>
 
   <section id="controls" class="hidden">
     <div class="tabs" id="tabs">
@@ -167,10 +170,11 @@
 </main>
 
 <script type="module">
-import { SERVICE, COMMAND, EVENTS, Reassembler } from "./protocol.js";
+import { SERVICE, COMMAND, EVENTS, PROTOCOL, Reassembler } from "./protocol.js";
 import { decode as decodeBuva, describe as describeBuva } from "./buva.js";
 
 const $ = (id) => document.getElementById(id);
+const PAGE_REV = "dev"; // the Pages workflow puts the commit here
 const DBM = [-125, -35]; // same scale as the OLED
 const MAX_CAPTURES = 40, MAX_FRAMES = 200, MAX_LOG = 300, WATERFALL_ROWS = 220;
 
@@ -219,6 +223,10 @@ async function connect() {
   commandChar = await service.getCharacteristic(COMMAND);
   const events = await service.getCharacteristic(EVENTS);
   reassembler.reset();
+  // Firmware since protocol 2 says hello first thing; older firmware never does.
+  clearTimeout(versionTimer);
+  versionTimer = setTimeout(() => versionWarning(
+    `The firmware didn't say which protocol it speaks, so it predates this page (protocol ${PROTOCOL}). Flash the current firmware.`), 3000);
   events.addEventListener("characteristicvaluechanged", (e) => {
     const v = e.target.value;
     for (const msg of reassembler.push(new Uint8Array(v.buffer, v.byteOffset, v.byteLength))) handle(msg);
@@ -230,6 +238,22 @@ async function connect() {
   $("empty").classList.add("hidden");
   $("controls").classList.remove("hidden");
   $("log-panel").classList.remove("hidden");
+}
+
+let versionTimer = null;
+
+function versionWarning(text) {
+  $("version-warning").textContent = text ?? "";
+  $("version-warning").classList.toggle("hidden", !text);
+}
+
+function onVersion(v) {
+  clearTimeout(versionTimer);
+  logLine(`${v.firmware}, protocol ${v.protocol}; page ${PAGE_REV}, protocol ${PROTOCOL}`);
+  versionWarning(
+    v.protocol < PROTOCOL ? `The firmware (${v.firmware}) speaks protocol ${v.protocol}, this page ${PROTOCOL}. Flash the current firmware.` :
+    v.protocol > PROTOCOL ? `The firmware (${v.firmware}) speaks protocol ${v.protocol}, this page only ${PROTOCOL}. Reload the page; if that doesn't help, it hasn't been deployed yet.` :
+    null);
 }
 
 async function onDisconnected() {
@@ -268,6 +292,7 @@ function handle(msg) {
     case "capture": return onCapture(msg);
     case "frame": return onFrame(msg);
     case "rec": return onRec(msg);
+    case "version": return onVersion(msg);
   }
 }
 

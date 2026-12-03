@@ -159,6 +159,7 @@ async fn events<P: PacketPool>(server: &Server<'_>, conn: &GattConnection<'_, '_
                     link::CONNECTED.store(subscribed, Ordering::Relaxed);
                     if subscribed {
                         info!("BLE client subscribed, MTU {}", conn.raw().att_mtu());
+                        let _ = link::OUT.try_send(link::version_message());
                         if let Some(mode) = link::CURRENT_MODE.lock().await.clone() {
                             let _ = link::OUT.try_send(mode);
                         }

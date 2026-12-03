@@ -390,10 +390,10 @@ fn put_record(buf: &mut Vec<u8>, t_us: u64, msg: &[u8]) {
     buf.extend_from_slice(msg);
 }
 
-/// `session` (file only): `session: u16, part: u16, card_bytes: u64`, then the firmware name
-/// and version, UTF-8.
+/// `session` (file only): `session: u16, part: u16, card_bytes: u64`, then
+/// [`link::FIRMWARE`], UTF-8.
 fn session_message(session: u16, part: u16, card_bytes: u64) -> Vec<u8> {
-    let firmware = concat!("t3-sniffer ", env!("CARGO_PKG_VERSION"));
+    let firmware = link::FIRMWARE;
     let mut msg = link::message(link::SESSION, 12 + firmware.len());
     msg.put_u16(session);
     msg.put_u16(part);

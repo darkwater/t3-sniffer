@@ -27,6 +27,8 @@ jobs:
         run: |
           mkdir _site
           cp web/index.html web/*.js _site/
+          sed -i "s/const PAGE_REV = \"dev\";/const PAGE_REV = \"${GITHUB_SHA::7}\";/" _site/index.html
+          grep -q "PAGE_REV = \"${GITHUB_SHA::7}\"" _site/index.html
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
       - id: deployment

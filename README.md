@@ -36,6 +36,7 @@ There are two workspaces: the host one at the root (`screen`) and `firmware/`, w
 The sniffer advertises as `t3-sniffer`. `web/index.html` connects with Web Bluetooth: on iPhone that means the Bluefy browser (Safari has no Web Bluetooth). It shows the sweep as spectrum + waterfall (tap a frequency to zoom or capture there), raw captures with their waveform and live Buva decoding, io-homecontrol frames, and the log.
 
 - GATT service `a523ce9b-1af4-4038-a1af-2c44469fac3e`: `…ac3f` command (write: a console command line), `…ac40` events (notify: the message stream described in `firmware/sniffer/src/link.rs`).
+- Version check: on connect the firmware sends its protocol version and git revision (`link::PROTOCOL`, `link::FIRMWARE`); the page warns if the protocol isn't the one it speaks (`PROTOCOL` in `protocol.js`), or if the firmware is too old to say. The page's own revision shows in the log.
 - Web Bluetooth needs a secure context, so the page has to be served over HTTPS (or `localhost`).
 - Testing without a phone: `bluetoothctl`, `menu gatt`, `select-attribute …ac40`, `notify on`.
 - `node web/test-buva.mjs captures/buva/x.log | diff - <(python3 tools/buva/decode.py captures/buva/x.log)` checks the JS decoder against the Python one.

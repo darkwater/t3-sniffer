@@ -7,6 +7,27 @@ fn main() {
     let rom = concat!(env!("CARGO_MANIFEST_DIR"), "/../ld/esp32-bt-rom.x");
     println!("cargo:rerun-if-changed={rom}");
     println!("cargo:rustc-link-arg={rom}");
+    git_rev();
+}
+
+/// `GIT_REV` for the firmware to report: `git describe --always --dirty`, or `unknown`.
+fn git_rev() {
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .args(args)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    };
+    if let Some(dir) = git(&["rev-parse", "--absolute-git-dir"]) {
+        // HEAD moves on checkout, the index on commit and add; close enough for -dirty.
+        println!("cargo:rerun-if-changed={dir}/HEAD");
+        println!("cargo:rerun-if-changed={dir}/index");
+        println!("cargo:rerun-if-changed={dir}/refs/heads");
+    }
+    let rev = git(&["describe", "--always", "--dirty"]).unwrap_or_else(|| "unknown".into());
+    println!("cargo:rustc-env=GIT_REV={rev}");
 }
 
 #[cfg(unix)]

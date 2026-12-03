@@ -4,6 +4,9 @@ export const SERVICE = "a523ce9b-1af4-4038-a1af-2c44469fac3e";
 export const COMMAND = "a523ce9b-1af4-4038-a1af-2c44469fac3f";
 export const EVENTS = "a523ce9b-1af4-4038-a1af-2c44469fac40";
 
+/** The firmware's `link::PROTOCOL` this page speaks. */
+export const PROTOCOL = 2;
+
 const END = ["", "buffer full", "timed out"];
 const REC_STATES = ["no card", "recording", "off", "card error"];
 
@@ -73,6 +76,8 @@ export function parse(m) {
         dropped: v.getUint32(10, true),
         clockSet: m[14] !== 0,
       };
+    case 0x06:
+      return { type: "version", protocol: v.getUint16(1, true), firmware: text.decode(m.subarray(3)) };
     case 0x10: {
       const fromHz = v.getUint32(1, true);
       const toHz = v.getUint32(5, true);

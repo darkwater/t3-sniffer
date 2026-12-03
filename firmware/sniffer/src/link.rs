@@ -11,6 +11,7 @@
 //! | `0x02` | current mode as a command line, UTF-8 (`sweep 863.000 870.000`)                      |
 //! | `0x03` | clock: `unix_ms: u64, tz_min: i16, instant_us: u64`: `instant_us` after boot it was `unix_ms` (UTC); local time is `tz_min` ahead |
 //! | `0x04` | recording status (not recorded): `state: u8` (0 no card, 1 recording, 2 off, 3 card error), `session: u16, part: u16, bytes: u32, dropped: u32, clock_set: u8` |
+//! | `0x06` | version, first thing a new client gets: `protocol: u16` ([`PROTOCOL`]), then the firmware ([`FIRMWARE`]), UTF-8 |
 //! | `0x05` | session (only in recordings, see [`record`](crate::record)): `session: u16, part: u16, card_bytes: u64`, then the firmware, UTF-8 |
 //! | `0x10` | spectrum: `from_hz: u32, to_hz: u32`, then one `i8` dBm per bin (bin centers)        |
 //! | `0x11` | capture: `time_ms: u32, count: u32, rssi: i16, duration_us: u32, end: u8, first_level: u8, symbol_us: u32` (0: unknown), then one `u16` µs per pulse (capped at 65535) |
@@ -34,6 +35,12 @@ pub const MODE: u8 = 0x02;
 pub const CLOCK: u8 = 0x03;
 pub const REC_STATUS: u8 = 0x04;
 pub const SESSION: u8 = 0x05;
+pub const VERSION: u8 = 0x06;
+
+/// Bumped whenever the messages or commands change incompatibly; the web page checks it.
+/// 1: the first BLE link. 2: SD recording (clock, rec status, `rec`, `time`).
+pub const PROTOCOL: u16 = 2;
+pub const FIRMWARE: &str = concat!("t3-sniffer ", env!("GIT_REV"));
 pub const SPECTRUM: u8 = 0x10;
 pub const CAPTURE: u8 = 0x11;
 pub const FRAME: u8 = 0x12;
@@ -99,6 +106,15 @@ pub fn log(line: &str) {
     let mut msg = message(LOG, line.len());
     msg.extend_from_slice(line.as_bytes());
     send(msg);
+}
+
+/// The [`VERSION`] message, finished.
+pub fn version_message() -> Vec<u8> {
+    let mut msg = message(VERSION, 2 + FIRMWARE.len());
+    msg.put_u16(PROTOCOL);
+    msg.extend_from_slice(FIRMWARE.as_bytes());
+    finish(&mut msg);
+    msg
 }
 
 pub async fn set_mode(command: &str) {

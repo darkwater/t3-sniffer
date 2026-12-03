@@ -101,6 +101,7 @@ enum Mode {
 #[esp_rtos::main]
 async fn main(spawner: Spawner) -> ! {
     let board = Board::init().await;
+    info!("{}, protocol {}", link::FIRMWARE, link::PROTOCOL);
     let mut radio = board.radio;
     let mut dio2 = Input::new(board.radio_dio2, InputConfig::default());
     let mut console = LineReader::new(board.uart0, board.uart0_rx);
