@@ -62,9 +62,9 @@ export function parse(m) {
       return { type: "spectrum", fromHz, toHz, live };
     }
     case 0x11: {
-      const n = (m.byteLength - 25) >> 1;
+      const n = (m.byteLength - 21) >> 1;
       const pulses = new Uint16Array(n);
-      for (let i = 0; i < n; i++) pulses[i] = v.getUint16(25 + 2 * i, true);
+      for (let i = 0; i < n; i++) pulses[i] = v.getUint16(21 + 2 * i, true);
       return {
         type: "capture",
         timeMs: v.getUint32(1, true),
