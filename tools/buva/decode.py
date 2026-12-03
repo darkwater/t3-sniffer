@@ -14,8 +14,8 @@ from frames import all_frames  # noqa: E402
 
 # CRC-16, poly 0x1021, MSB first, over the 13 data bytes; the initial value differs per sender.
 SEEDS = {
-    0x24: 0x2C81,  # our panel
-    0x3B: 0x8028,  # our BoxStream
+    0x24: 0x2C81,  # the panel in the captures
+    0x3B: 0x8028,  # the BoxStream unit in the captures
 }
 
 

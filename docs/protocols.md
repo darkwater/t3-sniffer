@@ -37,7 +37,7 @@ wM-Bus headers (manufacturer, serial, version, device type) are always in clear 
 | Honeywell evohome / RAMSES-II | 868.30 | FSK ~38.4 kbps | Manchester bytes in 8N1, header `FF 00 33 55 53`, trailer `35` | clear | Medium | M |
 | Orcon / Nuaire / newer Itho | 868.3 | RAMSES-II (ramses_rf) | | clear | Medium | M |
 | Zehnder ComfoFan RF | ~868 | nRF905 GFSK 50 kbps Manchester | 4-byte address as sync, CRC-16 | clear | Low/Med | M |
-| Buva BoxStream | 868.455 | see README "Buva RF" | | clear | ours | H |
+| Buva BoxStream | 868.455 | see README "Buva RF" | | clear | seen | H |
 | **Z-Wave** R1 / R2 | 868.42 | FSK ±20 kHz, 9.6 kbps Manchester / 40 kbps NRZ | `55…` + SOF `F0`, XOR checksum | S0/S2 on secure classes | Medium | H |
 | Z-Wave R3 | 869.85 | GFSK ±29 kHz, 100 kbps | `55…F0`, CRC-16 | | | H |
 | Homematic (BidCoS) / MAX! | 868.30 | 2-FSK ±19 kHz, 10 kbps | `AA`, sync `E9CAE9CA` (MAX! `C626C626`), PN9 whitening, CRC-16 | XOR scramble, optional AES signing | Low/Med | M |

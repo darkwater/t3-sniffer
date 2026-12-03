@@ -13,8 +13,7 @@ State and working agreements for this repo, written 2026-12-02 so work can resum
 
 ## Hardware
 
-- LilyGO T3 LoRa32 V1.6.1 (ESP32 rev v1.1, SX1276 868 MHz), CH9102 USB-serial: `/dev/serial/by-id/usb-1a86_USB_Single_Serial_5968018643-if00`, BLE address `F0:24:F9:B3:CE:FC`. 4 GB microSD card in its slot. Only flash the board with that serial number.
-- Plug it into a laptop port: the user's USB-C dock had a hub chip wedge on 2026-12-03 (fixed by power-cycling the dock).
+- LilyGO T3 LoRa32 V1.6.1 (ESP32 rev v1.1, SX1276 868 MHz), CH9102 USB-serial, 4 GB microSD card in its slot. Its `/dev/serial/by-id/` path and BLE address are in Claude's local memory, not here: **the repo is public, so nothing that identifies the user, their devices or their whereabouts goes into it** (no serial numbers, MAC addresses, locations, routines, home devices).
 - The host has a Bluetooth adapter usable with `bluetoothctl` for testing the BLE link without a phone.
 - Toolchain: `. ~/export-esp.sh` (espup) before building; `espflash` for flashing.
 
@@ -29,14 +28,14 @@ Done:
 - The sniffer task runs in an `InterruptExecutor` (priority 1), so it preempts the SD writer, which blocks for up to ~280 ms when the card is busy. Verified: the sweep wasn't held up during those.
 - `lora` mode with Meshtastic/MeshCore/LoRaWAN presets, Meshtastic decoding (default key) and LoRaWAN headers in `web/lora.js` and `tools/lora.py` (pure-Python AES, checked against the FIPS-197 vector; LongFast's channel hash comes out as 8, the known value). Decoders only tested on packets built by the test itself: no real Meshtastic or LoRaWAN packet received yet.
 - Phone location: page buttons send `pos`, recorded as a position message; manual or every 5 min, off by default (the user asked for that). `pos` tested over serial.
-- The user plans to take it on the bus home on 2026-12-03 (survey and/or `lora meshtastic`), powered from their phone: the first real-world data. Nothing at the office desk: no LoRa packets in 5 min on Meshtastic, very little in survey.
-- `survey` mode (2026-12-03), the default: the user's goal is passively exploring what's on 868 wherever they go, storing as much as practical. Tested only where the board was then (an office? the Buva wasn't in range and almost nothing transmitted), so the capture side has barely been exercised on real traffic.
+- First real-world use pending. Where it was developed there was almost no traffic: no LoRa packets in 5 min on Meshtastic, very little in survey.
+- `survey` mode (2026-12-03), the default: the user's goal is passively exploring what's on 868 wherever they go, storing as much as practical. Tested only where almost nothing transmitted, so the capture side has barely been exercised on real traffic.
 - `docs/protocols.md`: survey of what's receivable on 863–870 MHz in NL, with preset ideas.
 
 Hosting: `web/` is deployed to GitHub Pages at https://darkwater.github.io/t3-sniffer/ by `.github/workflows/pages.yml` on every push to master touching `web/` (repo `darkwater/t3-sniffer` is public). `test-buva.mjs` is not deployed.
 
 Next steps:
-1. Survey on real traffic (at home: Buva, neighbours): are bursts caught, are the frequencies right, is the floor/margin tuning OK. Then `tools/rec.py` on the card. The user runs it from their phone's battery; the concern for long runs is SD space (fine: ~7–15 MB/h).
+1. Survey on real traffic: are bursts caught, are the frequencies right, is the floor/margin tuning OK. Then `tools/rec.py` on the card. Long runs: SD space is fine (~7–15 MB/h).
 2. LoRa: check the decoders against real packets; LoRaWAN CAD scanning across SF7–12 (and the other channels); MeshCore packet decoding.
 3. FSK packet-mode presets (wM-Bus T1/C1 on 868.95, weather stations on 868.3 sync 2DD4, Itho, Z-Wave), with decoders in the page.
 4. Buva (paused, see README "Buva RF"): measure FSK deviation from the panel's 60 s refresh; transmitting `set 4` needs the user's permission first.
@@ -49,7 +48,7 @@ Next steps:
 - `#[gatt_service]` expands to `static_cell` uses, so the sniffer crate depends on `static_cell` directly.
 - A build with `ESP_LOG=…,trouble_host=debug` **hung the board** mid-log after the host initialized; info level works fine.
 - `espflash monitor --non-interactive` sometimes shows nothing; `python3 -I tools/bootlog.py <port> <seconds>` resets the board via RTS and prints its boot log reliably. `tools/console.py` talks to it without resetting.
-- bluetoothctl output is full of `\r`, `\x1b[K` and other escapes; strip them before grepping. Recipe: `scan le`, `connect F0:24:F9:B3:CE:FC`, `menu gatt`, `select-attribute a523ce9b-1af4-4038-a1af-2c44469fac40`, `notify on`, then select `…ac3f` and `write "0x.. 0x.."` with the command's ASCII bytes.
+- bluetoothctl output is full of `\r`, `\x1b[K` and other escapes; strip them before grepping. Recipe: `scan le`, `connect <address>`, `menu gatt`, `select-attribute a523ce9b-1af4-4038-a1af-2c44469fac40`, `notify on`, then select `…ac3f` and `write "0x.. 0x.."` with the command's ASCII bytes.
 - Raw capture disables interrupts for up to 500 ms per capture; BLE survived this in testing (captures are usually ~5 ms).
 - embedded-sdmmc 0.9's `VolumeManager::device()` returns the time source type, not the closure's: unusable. Initialize the card (`num_bytes()`) and set the SPI clock on the `SdCard` before building the `VolumeManager`.
 - **Don't use the second core.** The board is ESP32 rev v1.1, which has erratum CPU-3.10: a peripheral read on one core can return garbage while the other core reads DPORT registers (0x3FF0_0000–0x3FF1_EFFF, e.g. interrupt status). esp-hal has no workaround. With the SD writer on core 1 this showed up as SD CRC errors and esp-hal `Delay` panicking ("Sub failed", the timer read going backwards); on core 0 it would silently corrupt radio reads.

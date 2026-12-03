@@ -92,17 +92,17 @@ Worked out from sniffer `raw` mode captures (kept local, in `captures/buva/`); `
 
 - 868.455 MHz, FSK, 100 kchip/s Manchester (50 kbit/s); ~5 ms per frame. Captured with 100 kHz RX bandwidth; deviation not measured yet.
 - Preamble `1010…` chips, then (Manchester, chip pair `10` = 0, `01` = 1) zeros, then `1011`, then 15 bytes MSB first: 13 data + CRC.
-- CRC-16, poly `0x1021`, MSB first, over the 13 data bytes, no final XOR, but the initial value is different per sender (ours: panel `0x2c81`, BoxStream `0x8028`). Where it comes from is unknown; frames from one sender always check out with the same one.
+- CRC-16, poly `0x1021`, MSB first, over the 13 data bytes, no final XOR, but the initial value is different per sender (in the captures: panel `24` uses `0x2c81`, unit `3b` `0x8028`). Where it comes from is unknown; frames from one sender always check out with the same one.
 - Byte 0 identifies the sender; byte 1 is `fa` in the first frame of a burst and random in the repeat ~180 ms later.
 - Panel → unit, setting (1–4): `24 xx 02 01 <setting> 00 …`
 - Unit → panel, ~350 ms later: `3b xx 07 04 <setting> <level> 02 06 00 …`, level `0a` / `18` / `22` / `4b` for settings 1–4.
 - No counter or rolling code seen: the panel sends byte-identical frames for the same setting minutes apart.
 - The panel re-sends its current setting every 60 s on its own (same `set` frame, new byte 1); the unit answers those too. The unit was never seen transmitting unprompted.
-- Other senders on the same channel (`ac`→`15`, `d6`→`3c`, `61`, `0e`, `c3`, `77`, `8f`, …) are ~30 dB weaker: probably neighbours' systems. Many of them transmit on a ~1 s grid.
+- Other senders on the same channel (`ac`→`15`, `d6`→`3c`, `61`, `0e`, `c3`, `77`, `8f`, …) are ~30 dB weaker: probably other installations further away. Many of them transmit on a ~1 s grid.
 
 Open questions: FSK deviation (needed to transmit); the exact sync word (captures start at the RSSI trigger, mid-preamble); where the per-sender CRC seeds come from; what `02 06` and the level byte mean; whether the panel would adopt a setting sent by someone else, given its 60 s refresh. Ideas: send `set 4` as the panel and watch the next refresh and the unit's reply, or send a status frame as the unit and see if the panel follows.
 
-Workflow: flash the sniffer to the board, then `python3 -u tools/console.py <port> <seconds> "raw 868.455 fsk 100 -65" > captures/buva/<name>.log` (`-65` dBm only catches our own pair; leave it out for the neighbours too), then `python3 tools/buva/decode.py captures/buva/<name>.log`.
+Workflow: flash the sniffer to the board, then `python3 -u tools/console.py <port> <seconds> "raw 868.455 fsk 100 -65" > captures/buva/<name>.log` (`-65` dBm only catches the nearby pair; leave it out for the weaker ones too), then `python3 tools/buva/decode.py captures/buva/<name>.log`.
 
 ## Hardware Overview
 
