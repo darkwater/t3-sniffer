@@ -1,6 +1,11 @@
 //! LoRa receive: one frequency, spreading factor, bandwidth and sync word at a time (the SX1276
 //! can't listen for several). Every packet goes out whole, with its signal quality and CRC
 //! status; decoding (Meshtastic and so on) happens in the web page and `tools/rec.py`.
+//!
+//! The explicit header has only a 5-bit checksum, so now and then noise passes as a header and
+//! the chip "receives" junk: random length, SNR far below what the SF can decode, payload CRC
+//! bad or (per the junk header) absent. Those are still sent and recorded, marked by their CRC
+//! status, but only packets with a good CRC count on the display.
 
 use alloc::{format, string::String};
 use core::fmt::Write;
@@ -95,6 +100,7 @@ pub async fn run(config: LoraConfig, radio: &mut Radio) -> ! {
     )));
 
     let mut count: u32 = 0;
+    let mut junk: u32 = 0;
     loop {
         let mut buf = [0u8; 256];
         let packet = radio.receive_lora(&mut buf).await;
@@ -106,15 +112,19 @@ pub async fn run(config: LoraConfig, radio: &mut Radio) -> ! {
             LoraCrc::Bad => "BAD",
             LoraCrc::None => "none",
         };
-        let shown = &payload[..payload.len().min(24)];
+        let good = packet.crc == LoraCrc::Ok;
+        if !good {
+            junk += 1;
+        }
+        let shown = &payload[..payload.len().min(16)];
         let more = if payload.len() > shown.len() { " …" } else { "" };
         crate::say!(
-            "{time:8}ms #{count} LoRa {} bytes, rssi {} dBm, snr {}.{:02} dB, CR 4/{}, crc {crc}: \
-             {}{more}",
+            "{time:8}ms #{count} LoRa crc {crc} {}B rssi {} snr {}{}.{:02} CR4/{} {}{more}",
             packet.len,
             packet.rssi,
-            packet.snr_q / 4,
-            (packet.snr_q % 4).unsigned_abs() * 25,
+            if packet.snr_q < 0 { "-" } else { "" },
+            packet.snr_q.unsigned_abs() / 4,
+            (packet.snr_q.unsigned_abs() % 4) * 25,
             packet.cr,
             Hex(shown),
         );
@@ -138,7 +148,9 @@ pub async fn run(config: LoraConfig, radio: &mut Radio) -> ! {
         msg.extend_from_slice(payload);
         link::send(msg);
 
-        crate::oled::show(Screen::frame(count, payload));
+        if good {
+            crate::oled::show(Screen::frame(count - junk, payload));
+        }
     }
 }
 

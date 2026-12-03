@@ -80,6 +80,7 @@ time <unix ms> [<UTC offset min>]    set the clock (the web page does this on co
 - Presets: `lora meshtastic` (869.525, SF11, 250 kHz, sync `2b`: the EU default LongFast channel), `lora meshcore` (869.618, SF8, 62.5 kHz, sync `12`, unverified), `lora lorawan` (868.1, SF7, 125 kHz, sync `34`).
 - Meshtastic: the 16-byte header is clear (from, to, packet id, hops, channel hash). Channels using the public default key (all the presets' names) get decrypted (AES-CTR) and their text, position, node info, telemetry and traceroutes decoded. Others show as "own key".
 - LoRaWAN: the headers are clear (message type, DevAddr and so which network, frame counter, port; DevEUI in join requests); payloads are encrypted per device. Only one SF at a time for now: a CAD scan across SF7–12 would catch more.
+- The header's checksum is only 5 bits, so noise now and then passes as a packet: junk with a random length, an SNR far below what the SF can decode and a bad or absent CRC. Those are recorded with their CRC status, but the display and the page only count packets with a good CRC. (An hour on LoRaWAN SF7 in a quiet spot gave 7 of those, at SNR −12 dB.)
 - `survey` sees LoRa as energy (frequency, strength, duration) but can't decode it.
 
 ## Location

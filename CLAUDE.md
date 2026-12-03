@@ -26,7 +26,7 @@ Done:
 - Web page tested on the iPhone in Bluefy (2026-12-02): works.
 - SD card recording (`record.rs`, `oled.rs`, `tools/rec.py`): works on the board (4 GB card, 20 MHz, 10 min runs without errors, clock sync from the phone, `CONFIG.TXT` replay). Not yet tested: card pulled mid-run, `tools/rec.py` on a real card.
 - The sniffer task runs in an `InterruptExecutor` (priority 1), so it preempts the SD writer, which blocks for up to ~280 ms when the card is busy. Verified: the sweep wasn't held up during those.
-- `lora` mode with Meshtastic/MeshCore/LoRaWAN presets, Meshtastic decoding (default key) and LoRaWAN headers in `web/lora.js` and `tools/lora.py` (pure-Python AES, checked against the FIPS-197 vector; LongFast's channel hash comes out as 8, the known value). Decoders only tested on packets built by the test itself: no real Meshtastic or LoRaWAN packet received yet.
+- `lora` mode with Meshtastic/MeshCore/LoRaWAN presets, Meshtastic decoding (default key) and LoRaWAN headers in `web/lora.js` and `tools/lora.py` (pure-Python AES, checked against the FIPS-197 vector; LongFast's channel hash comes out as 8, the known value). Decoders only tested on packets built by the test itself: no real Meshtastic or LoRaWAN packet received yet (60 min Meshtastic: nothing; ~50 min LoRaWAN SF7: 7 noise packets at SNR −12 dB, which is why only good-CRC packets count now).
 - Phone location: page buttons send `pos`, recorded as a position message; manual or every 5 min, off by default (the user asked for that). `pos` tested over serial.
 - First real-world use pending. Where it was developed there was almost no traffic: no LoRa packets in 5 min on Meshtastic, very little in survey.
 - `survey` mode (2026-12-03), the default: the user's goal is passively exploring what's on 868 wherever they go, storing as much as practical. Tested only where almost nothing transmitted, so the capture side has barely been exercised on real traffic.
@@ -55,6 +55,7 @@ Next steps:
 - embedded-sdmmc 0.9 makes every byte its own `SpiDevice` transaction, so chip select toggled between command and response and the card answered CMD0 with garbage (`Got response: 5`). The card's CS is held low by hand; the driver gets a dummy pin.
 - Long serial log lines lose characters in the middle (seen with 14-element arrays); log short lines when debugging.
 - Survey tuning: RSSI noise readings at fixed gain reach ~12 dB above the per-step floor (which tracks the quietest readings), so the trigger margin is 14 dB. The noise floor reads ~-96 dBm at 27, 100 and 250 kHz alike.
+- Opening the serial port can reset the board too: wait ~4 s before sending commands, or they're lost in the boot.
 - `tools/bootlog.py` closing the port resets the board, so a following `console.py` sees a fresh boot. To run and then send a command, do both in one session.
 - The capture message header is 20 bytes; the web page used 25 as the pulse offset until 2026-12-03.
 - Any incompatible change to link messages or commands: bump `PROTOCOL` in `link.rs` and `web/protocol.js` together (the page warns on mismatch). The page is deployed on push, the firmware only when flashed, so they drift.

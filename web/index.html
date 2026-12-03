@@ -374,6 +374,7 @@ function onMode(command) {
     [$("lora-freq").value, $("lora-sf").value, $("lora-bw").value, $("lora-sync").value] = presets[args[0]] ?? args;
     $("lora-list").replaceChildren();
     loraCount = 0;
+    loraJunk = 0;
     $("lora-count").textContent = "";
   }
   if (kind === "sweep" || kind === "survey") {
@@ -643,11 +644,15 @@ function drawPulses(canvas, c) {
 
 let frameCount = 0;
 
-let loraCount = 0;
+let loraCount = 0, loraJunk = 0;
 
+/** Packets without a good CRC are mostly noise that passed the header's 5-bit checksum: counted,
+ * not listed (they're in the recording). */
 async function onLora(p) {
-  loraCount++;
-  $("lora-count").textContent = `(${loraCount})`;
+  if (p.crc !== "ok") loraJunk++;
+  else loraCount++;
+  $("lora-count").textContent = `(${loraCount}${loraJunk ? `, ${loraJunk} with CRC errors not shown` : ""})`;
+  if (p.crc !== "ok") return;
   const item = document.createElement("div");
   item.className = "item";
   const head = document.createElement("div");
@@ -666,7 +671,6 @@ async function onLora(p) {
   const list = $("lora-list");
   list.prepend(item);
   while (list.children.length > MAX_FRAMES) list.lastChild.remove();
-  if (p.crc === "BAD") { sub.textContent = "CRC error"; return; }
   try {
     const d = p.sync === 0x2b ? await decodeMeshtastic(p.bytes) : p.sync === 0x34 ? decodeLorawan(p.bytes) : null;
     sub.textContent = d?.summary ?? "";
