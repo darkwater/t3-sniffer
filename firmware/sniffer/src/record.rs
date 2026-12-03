@@ -152,6 +152,15 @@ pub fn set_position(lat_e7: i32, lon_e7: i32, alt_m: Option<i16>, accuracy_m: u1
     link::send(msg);
 }
 
+/// Local time as (hours, minutes), once a client has set the clock.
+pub fn local_hm() -> Option<(u8, u8)> {
+    let clock = CLOCK.lock(|c| c.get())?;
+    let elapsed_ms = Instant::now().as_micros().saturating_sub(clock.instant_us) / 1000;
+    let local_s = (clock.unix_ms as i64 + elapsed_ms as i64 + clock.tz_min as i64 * 60_000) / 1000;
+    let tod = local_s.rem_euclid(86_400);
+    Some(((tod / 3600) as u8, (tod / 60 % 60) as u8))
+}
+
 pub fn clock_set() -> bool {
     CLOCK.lock(|c| c.get().is_some())
 }

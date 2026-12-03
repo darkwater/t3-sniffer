@@ -5,11 +5,10 @@
 //! only caught when it overlaps its bin's turn. Holding a remote's button (or pressing it a few
 //! times) fills in the peak hold.
 
-use alloc::{format, string::String, vec, vec::Vec};
+use alloc::{string::String, vec, vec::Vec};
 use core::fmt::Write;
 
 use embassy_time::{Duration, Instant, Timer};
-use screen::Screen;
 use t3::{
     board::Radio,
     sx1276::{DataMode, Modulation, RadioConfig},
@@ -62,7 +61,6 @@ pub async fn run(config: SweepConfig, radio: &mut Radio) -> ! {
     radio.listen();
 
     let mut live = vec![0i16; BINS];
-    let mut peak = vec![i16::MIN; BINS];
     let mut held = Held::new();
     let mut last_display = Instant::MIN;
     let mut last_link = Instant::MIN;
@@ -73,9 +71,6 @@ pub async fn run(config: SweepConfig, radio: &mut Radio) -> ! {
             *rssi = radio.rssi();
         }
 
-        for (peak, &live) in peak.iter_mut().zip(&live) {
-            *peak = (*peak).max(live);
-        }
         held.add(&live);
 
         if last_link.elapsed() >= LINK_INTERVAL {
@@ -88,13 +83,7 @@ pub async fn run(config: SweepConfig, radio: &mut Radio) -> ! {
 
         if last_display.elapsed() >= DISPLAY_INTERVAL {
             last_display = Instant::now();
-            let (top, &top_rssi) = peak.iter().enumerate().max_by_key(|&(_, p)| p).unwrap();
-            let title = format!("{} {top_rssi} fl{floor}", Mhz(config.bin_center(top)));
-            crate::oled::show(Screen::Spectrum {
-                    title,
-                    live: live.clone(),
-                    peak: peak.clone(),
-                });
+            crate::oled::send(screen::Event::Spectrum(live.clone()));
         }
     }
 }

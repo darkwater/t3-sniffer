@@ -9,13 +9,12 @@
 //! would be missed. So the check is only done right after an edge (pulses are at least one
 //! symbol long) or when DIO2 has been quiet for a while.
 
-use alloc::{format, string::String, vec, vec::Vec};
+use alloc::{string::String, vec, vec::Vec};
 use core::fmt::Write;
 
 use embassy_time::{Duration, Instant, Timer};
 use esp_hal::{gpio::Input, xtensa_lx::timer::get_cycle_count};
 use esp_println::println;
-use screen::Screen;
 use t3::{
     board::{CPU_HZ, Radio},
     sx1276::{DataMode, Modulation, RadioConfig, rx_bw_actual},
@@ -107,9 +106,6 @@ pub async fn run(
     radio.set_rssi_threshold(threshold);
     crate::say!("Raw: {freq} MHz {modulation}, bw {bw_khz} kHz, threshold {threshold} dBm");
 
-    let header = format!("{freq} {modulation} bw{bw_khz}k\nthreshold {threshold} dBm");
-    crate::oled::show(Screen::text(format!("{header}\n\nwaiting...")));
-
     let mut count: u32 = 0;
     loop {
         radio.relisten();
@@ -134,13 +130,8 @@ pub async fn run(
         );
         log_pulses(&capture);
         send_capture(config.freq_hz, time as u32, count, rssi, &capture, analysis.0.as_ref());
-
-        let text = format!(
-            "#{count} {rssi}dBm {}ms\n{} pulses\n{analysis:#}",
-            capture.duration_us / 1000,
-            capture.pulses.len(),
-        );
-        crate::oled::show(Screen::text(text));
+        let symbol_us = analysis.0.as_ref().map_or(0, |a| a.symbol_us);
+        crate::oled::send(display_capture(count, config.freq_hz, rssi, &capture, symbol_us));
     }
 }
 
@@ -212,6 +203,26 @@ pub fn capture(radio: &mut Radio, dio2: &Input<'_>, threshold: i16) -> Capture {
         duration_us,
         end,
     }
+}
+
+/// A capture for the display: the first pulses are enough for its scope trace.
+pub fn display_capture(
+    count: u32,
+    freq_hz: u32,
+    rssi: i16,
+    capture: &Capture,
+    symbol_us: u32,
+) -> screen::Event {
+    screen::Event::Capture(screen::Capture {
+        count,
+        freq_hz,
+        rssi,
+        symbol_us,
+        duration_us: capture.duration_us,
+        first_level: capture.first_level,
+        pulses: capture.pulses.iter().take(256).map(|&p| p.min(u16::MAX as u32) as u16).collect(),
+        pulse_count: capture.pulses.len() as u32,
+    })
 }
 
 pub fn send_capture(

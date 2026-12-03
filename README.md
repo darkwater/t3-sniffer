@@ -8,7 +8,7 @@ Started from the sniffer in `esp-somfy` (as of `e4a3090`).
 
 | Path | Contents |
 | --- | --- |
-| `screen/` | what the OLED shows: `Screen` (the whole display state) and how it's drawn; previews in the terminal (kitty graphics) |
+| `screen/` | what the OLED shows: `Ui` (state fed by events from the modes) and how it's drawn and animated; previews on the host as PNGs or in the terminal (kitty graphics) |
 | `firmware/` | ESP32 firmware workspace |
 | `firmware/t3/` | T3 board support: `board` (incl. the microSD slot's SPI bus), `sx1276` (radio, FSK/OOK, io-homecontrol or continuous mode), `display`, `console` (serial line input) |
 | `firmware/sniffer/` | the receiver, modes picked on the serial console or over BLE (`ble`, `link`): `survey` (the default: watches the band and captures whatever transmits, with its frequency), `sweep` (RSSI across a range, peak hold on the OLED), `raw` (demodulated pulse timings on an RSSI trigger, symbol rate guess), `iohome` (io-homecontrol 1W frames) |
@@ -25,7 +25,7 @@ There are two workspaces: the host one at the root (`screen`) and `firmware/`, w
 ## Development
 
 - Toolchain: `espup install`, then `. ~/export-esp.sh` before building.
-- Display preview (host): `cargo +nightly run -p screen [-- 'some\ntext']` (kitty graphics protocol)
+- Display preview (host): `cargo +nightly run -p screen` (kitty graphics protocol) or `-- --png <dir>` (one PNG per sample scene)
 - Flash + monitor: `cd firmware && ESPFLASH_PORT=/dev/serial/by-id/usb-1a86_… cargo run --release -p sniffer`
 - The boards are ESP32 rev v1.1; `firmware/.cargo/config.toml` sets `ESP_HAL_CONFIG_MIN_CHIP_REVISION="100"`.
 - rust-analyzer: the `esp` toolchain ships none; use nightly's (`rustup which --toolchain nightly rust-analyzer`).
@@ -48,6 +48,18 @@ The default mode, for carrying the board around and seeing what's there. It watc
 - Captures miss the first few ms of a burst. Repeats get captured again (each step rests 50 ms after a capture, 2 s after one that ran into the 500 ms limit).
 - Per-step floors rise slowly, so a transmitter that's always on stops triggering after a while.
 - FSK demodulation only: OOK signals are recorded with frequency, strength and duration, but their pulses are noise.
+
+## Display
+
+A status bar (mode, time once the phone has set the clock or else uptime, Bluetooth, a blinking dot while recording), the mode's picture, and a ticker with the latest catch:
+
+- survey: a waterfall of the band, signal strength as dot density relative to the noise floor, every catch a solid mark that scrolls down with it, plus a ring expanding from the frequency when it's caught; MHz ticks with the busy sub-bands (868.0–868.6, 869.4–869.65) underlined.
+- sweep: spectrum with peak hold over a waterfall.
+- raw: the last capture as a scope trace, and catches per 2 s over the last two minutes.
+- lora: a spectrogram of LoRa chirps: a faint preamble while listening; when a packet with a good CRC arrives, its preamble, sync and one chirp per byte scroll past. Count, RSSI and SNR beside it.
+- iohome: frame count, the last frame's addresses and command, activity.
+
+The modes only send events (`oled::send`); the display task animates at ~10 fps in thread mode, below the sniffer. Everything shifts by a pixel every 3 minutes against burn-in.
 
 ## SD card recording
 

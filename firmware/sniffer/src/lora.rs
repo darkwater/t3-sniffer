@@ -11,7 +11,6 @@ use alloc::{format, string::String};
 use core::fmt::Write;
 
 use embassy_time::Instant;
-use screen::Screen;
 use t3::{
     board::Radio,
     sx1276::{LoraConfig, LoraCrc, lora_bw_actual},
@@ -78,10 +77,6 @@ pub fn command(config: &LoraConfig) -> String {
 #[allow(clippy::large_stack_frames, reason = "the packet buffer and the log line")]
 pub async fn run(config: LoraConfig, radio: &mut Radio) -> ! {
     radio.init_lora(&config);
-    let name = PRESETS
-        .iter()
-        .find(|(_, preset)| *preset == config)
-        .map_or("LoRa", |(name, _)| name);
     let bw = lora_bw_actual(config.bw_hz);
     crate::say!(
         "LoRa: {} MHz SF{} BW {} Hz sync {:#04x}{}",
@@ -91,13 +86,6 @@ pub async fn run(config: LoraConfig, radio: &mut Radio) -> ! {
         config.sync,
         if config.invert_iq { " inverted IQ" } else { "" },
     );
-    crate::oled::show(Screen::text(format!(
-        "{name}\n{} MHz\nSF{} BW{}k sync {:02x}\n\nwaiting...",
-        Mhz6(config.freq_hz),
-        config.sf,
-        bw / 1000,
-        config.sync
-    )));
 
     let mut count: u32 = 0;
     let mut junk: u32 = 0;
@@ -148,9 +136,16 @@ pub async fn run(config: LoraConfig, radio: &mut Radio) -> ! {
         msg.extend_from_slice(payload);
         link::send(msg);
 
-        if good {
-            crate::oled::show(Screen::frame(count - junk, payload));
-        }
+        crate::oled::send(screen::Event::Lora(screen::LoraPacket {
+            count: count - junk,
+            rssi: packet.rssi,
+            snr_q: packet.snr_q,
+            good,
+            cr: packet.cr,
+            sync: config.sync,
+            bytes: payload[..payload.len().min(40)].to_vec(),
+            len: packet.len,
+        }));
     }
 }
 

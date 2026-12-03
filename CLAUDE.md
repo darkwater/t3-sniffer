@@ -29,6 +29,7 @@ Done:
 - `lora` mode with Meshtastic/MeshCore/LoRaWAN presets, Meshtastic decoding (default key) and LoRaWAN headers in `web/lora.js` and `tools/lora.py` (pure-Python AES, checked against the FIPS-197 vector; LongFast's channel hash comes out as 8, the known value). Decoders only tested on packets built by the test itself: no real Meshtastic or LoRaWAN packet received yet (60 min Meshtastic: nothing; ~50 min LoRaWAN SF7: 7 noise packets at SNR −12 dB, which is why only good-CRC packets count now).
 - Phone location: page buttons send `pos`, recorded as a position message; manual or every 5 min, off by default (the user asked for that). `pos` tested over serial.
 - First real-world use pending. Where it was developed there was almost no traffic: no LoRa packets in 5 min on Meshtastic, very little in survey.
+- Display redesign (2026-12-03, `screen/src/ui.rs`): event-driven `Ui`, animated in the display task. Checked as host-rendered PNGs (`cargo +nightly run -p screen -- --png <dir>`, which the Read tool can view); on the real OLED only by the user.
 - `survey` mode (2026-12-03), the default: the user's goal is passively exploring what's on 868 wherever they go, storing as much as practical. Tested only where almost nothing transmitted, so the capture side has barely been exercised on real traffic.
 - `docs/protocols.md`: survey of what's receivable on 863–870 MHz in NL, with preset ideas.
 

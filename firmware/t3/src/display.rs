@@ -1,7 +1,7 @@
-//! The SSD1306 OLED. What's on it is described by [`Screen`] (in the host-testable `screen` crate).
+//! The SSD1306 OLED. What's on it is decided by [`Ui`] (in the host-testable `screen` crate).
 
 use esp_hal::{Async, i2c::master::I2c};
-use screen::Screen;
+use screen::{Status, Ui};
 use ssd1306::{I2CDisplayInterface, Ssd1306Async, mode::BufferedGraphicsModeAsync, prelude::*};
 
 type Driver = Ssd1306Async<
@@ -24,9 +24,9 @@ impl Display {
         Self { driver }
     }
 
-    /// Replaces whatever is on the display with `screen`.
-    pub async fn show(&mut self, screen: &Screen) {
-        screen.draw(&mut self.driver).expect("draw to buffer");
+    /// Draws `ui` as of `now_ms` and sends it to the display.
+    pub async fn render(&mut self, ui: &Ui, status: &Status, now_ms: u64) {
+        ui.draw(status, now_ms, &mut self.driver).expect("draw to buffer");
         self.driver.flush().await.expect("display flush");
     }
 }

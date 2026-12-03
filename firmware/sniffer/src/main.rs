@@ -29,7 +29,7 @@
 
 extern crate alloc;
 
-use alloc::format;
+use alloc::{format, string::String};
 
 use embassy_executor::Spawner;
 use core::{pin::pin, sync::atomic::Ordering};
@@ -46,7 +46,7 @@ use esp_rtos::embassy::InterruptExecutor;
 use static_cell::StaticCell;
 use esp_println::println;
 use log::info;
-use screen::Screen;
+use screen::{ModeInfo, ModeKind};
 use t3::{
     board::{Board, Radio},
     console::LineReader,
@@ -168,6 +168,7 @@ async fn sniff(mut radio: Radio, dio2: GPIO32<'static>, uart0: UART0<'static>, u
         info!("Mode: {mode:?}");
         let mode_command = command(&mode);
         link::set_mode(&mode_command).await;
+        oled::send(screen::Event::Mode(mode_info(&mode)));
         let mut run = pin!(run(mode, &mut radio, &mut dio2));
         // Commands that don't change the mode leave it running.
         loop {
@@ -226,7 +227,6 @@ async fn run(mode: Mode, radio: &mut Radio, dio2: &mut Input<'_>) -> ! {
 async fn iohome(radio: &mut Radio) -> ! {
     radio.init(&RadioConfig::IOHOME_1W);
     radio.listen();
-    oled::show(Screen::text("io-homecontrol 1W\n868.95 MHz"));
 
     let mut count: u32 = 0;
     loop {
@@ -242,7 +242,43 @@ async fn iohome(radio: &mut Radio) -> ! {
         msg.extend_from_slice(frame);
         link::send(msg);
 
-        oled::show(Screen::frame(count, frame));
+        oled::send(screen::Event::Frame {
+            count,
+            bytes: frame.to_vec(),
+        });
+    }
+}
+
+/// What the display says about `mode`.
+fn mode_info(mode: &Mode) -> ModeInfo {
+    let (kind, title, detail, band) = match mode {
+        Mode::Survey(c) => (ModeKind::Survey, "SURVEY".into(), String::new(), (c.from_hz, c.to_hz)),
+        Mode::Sweep(c) => (ModeKind::Sweep, "SWEEP".into(), String::new(), (c.from_hz, c.to_hz)),
+        Mode::Raw(c) => {
+            let modulation = match c.modulation {
+                Modulation::Fsk => "FSK",
+                Modulation::Ook => "OOK",
+            };
+            let detail = format!("{} {modulation} {}k", Mhz6(c.freq_hz), c.rx_bw_hz / 1000);
+            (ModeKind::Raw, format!("RAW {}", Mhz6(c.freq_hz)), detail, (0, 0))
+        }
+        Mode::IoHome => (ModeKind::IoHome, "IO-HOME".into(), "868.95 MHz 1W".into(), (0, 0)),
+        Mode::Lora(c) => {
+            let title = lora::PRESETS
+                .iter()
+                .find(|(_, preset)| preset == c)
+                .map_or(String::from("LORA"), |(name, _)| name.to_ascii_uppercase());
+            let bw = t3::sx1276::lora_bw_actual(c.bw_hz);
+            let detail = format!("{} SF{} BW{} {:02x}", Mhz6(c.freq_hz), c.sf, bw / 1000, c.sync);
+            (ModeKind::Lora, title, detail, (0, 0))
+        }
+    };
+    ModeInfo {
+        kind,
+        title,
+        detail,
+        from_hz: band.0,
+        to_hz: band.1,
     }
 }
 

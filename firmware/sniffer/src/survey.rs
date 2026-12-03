@@ -19,11 +19,10 @@
 //! - The detailed spectrum takes ~60 ms, during which bursts are only seen if they're strong
 //!   enough to stand out in the narrow sweep too, so it's done every [`SPECTRUM_INTERVAL`].
 
-use alloc::{format, string::String, vec, vec::Vec};
+use alloc::{vec, vec::Vec};
 
 use embassy_time::{Duration, Instant, Timer};
 use esp_hal::gpio::Input;
-use screen::Screen;
 use t3::{
     board::Radio,
     sx1276::{DataMode, Modulation, RadioConfig, rx_bw_actual},
@@ -31,7 +30,7 @@ use t3::{
 
 use crate::{
     raw::{self, End, MaybeAnalysis},
-    sweep::{BINS, DWELL, Mhz, Mhz6, SweepConfig, median},
+    sweep::{BINS, DWELL, Mhz6, SweepConfig, median},
 };
 
 /// Width of a watch step: the receiver's widest setting (250 kHz single-sideband).
@@ -57,7 +56,6 @@ const FLOOR_RISE: i32 = 1;
 /// Rounds per floor update: rising by 1/16 dB per ~50 ms is ~1.2 dB/s.
 const FLOOR_ROUNDS: u32 = 16;
 const SPECTRUM_INTERVAL: Duration = Duration::from_millis(250);
-const DISPLAY_INTERVAL: Duration = Duration::from_millis(500);
 
 /// Per-frequency noise floors with the update rule above.
 struct Floors(Option<Vec<i32>>);
@@ -92,8 +90,6 @@ struct Survey<'a, 'd> {
     dio2: &'a mut Input<'d>,
     end_threshold: i16,
     count: u32,
-    /// The last capture, for the display.
-    last: String,
 }
 
 #[allow(clippy::large_stack_frames, reason = "the capture and its analysis")]
@@ -119,7 +115,6 @@ pub async fn run(config: SweepConfig, radio: &mut Radio, dio2: &mut Input<'_>) -
         radio,
         dio2,
         count: 0,
-        last: String::from("watching"),
     };
     survey.end_threshold = survey.capture_floor().await + END_MARGIN_DB;
     crate::say!(
@@ -139,7 +134,6 @@ pub async fn run(config: SweepConfig, radio: &mut Radio, dio2: &mut Input<'_>) -
     let mut rounds = 0;
     let mut spectrum = vec![0i16; BINS];
     let mut last_spectrum = Instant::MIN;
-    let mut last_display = Instant::MIN;
     loop {
         survey.radio.set_continuous(WATCH_BW_HZ, false);
         for (i, &freq) in steps.iter().enumerate() {
@@ -166,15 +160,7 @@ pub async fn run(config: SweepConfig, radio: &mut Radio, dio2: &mut Input<'_>) -
             last_spectrum = Instant::now();
             survey.spectrum(&mut spectrum).await;
             crate::sweep::send_spectrum(&survey.config, &spectrum);
-        }
-
-        if last_display.elapsed() >= DISPLAY_INTERVAL {
-            last_display = Instant::now();
-            crate::oled::show(Screen::Spectrum {
-                title: format!("{} fl{}", survey.last, median(&spectrum)),
-                live: spectrum.clone(),
-                peak: spectrum.clone(),
-            });
+            crate::oled::send(screen::Event::Spectrum(spectrum.clone()));
         }
     }
 }
@@ -224,7 +210,8 @@ impl Survey<'_, '_> {
             capture.duration_us,
         );
         raw::send_capture(best, time as u32, count, rssi, &capture, analysis.0.as_ref());
-        self.last = format!("#{count} {} {rssi}", Mhz(best));
+        let symbol_us = analysis.0.as_ref().map_or(0, |a| a.symbol_us);
+        crate::oled::send(raw::display_capture(count, best, rssi, &capture, symbol_us));
         matches!(capture.end, End::Timeout)
     }
 
