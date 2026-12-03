@@ -1,6 +1,10 @@
 //! Recording to the microSD card: everything the sniffer sends to a client (see [`link`]) is
-//! also written to the card, with a timestamp, whether or not anyone is connected. Runs on the
-//! second core, so a slow card never holds up the radio or BLE.
+//! also written to the card, with a timestamp, whether or not anyone is connected.
+//!
+//! The card driver blocks, and it shares the core with the radio and BLE (see `main` for why
+//! there's no second core), so the data goes out one 512-byte block at a time, with the other
+//! tasks running in between. A block takes ~1 ms; the card can be busy for longer now and then.
+//! The longest stall is tracked and shown by `rec`.
 //!
 //! Each power-on is a session; its records go to `R<session>_<part>.T3R` in the root directory
 //! (`R0007_00.T3R`, `R0007_01.T3R`, …), a new part every [`PART_MAX`] bytes. A file is
@@ -23,8 +27,7 @@
 
 #![allow(
     clippy::large_stack_frames,
-    reason = "the volume manager holds a block cache; runs on the second core, which has a 16 kB \
-    stack for this and the display"
+    reason = "the volume manager holds a block cache"
 )]
 
 use alloc::{format, string::String, vec::Vec};
@@ -40,7 +43,8 @@ use embassy_sync::{
     signal::Signal,
 };
 use embassy_time::{Duration, Instant, Timer};
-use embedded_hal_bus::spi::ExclusiveDevice;
+use embedded_hal::digital::{ErrorType, OutputPin};
+use embedded_hal_bus::spi::{ExclusiveDevice, NoDelay};
 use embedded_sdmmc::{Mode as FileMode, SdCard, SdCardError, TimeSource, Timestamp, VolumeIdx};
 use esp_hal::{
     Blocking,
@@ -60,6 +64,8 @@ const FLUSH: Duration = Duration::from_secs(5);
 const CHUNK: usize = 4096;
 /// Records waiting for the writer, in bytes; beyond this, new ones are dropped.
 const QUEUE_BYTES_MAX: usize = 48 * 1024;
+/// Card operations slower than this get logged.
+const SLOW_US: u32 = 20_000;
 const RETRY: Duration = Duration::from_secs(5);
 const CONFIG_FILE: &str = "CONFIG.TXT";
 
@@ -78,6 +84,8 @@ pub static PART: AtomicU16 = AtomicU16::new(0);
 /// Bytes written this session, over all parts.
 pub static BYTES: AtomicU32 = AtomicU32::new(0);
 pub static DROPPED: AtomicU32 = AtomicU32::new(0);
+/// The longest the card driver has held up everything else, in µs.
+pub static MAX_STALL_US: AtomicU32 = AtomicU32::new(0);
 
 /// `CONFIG.TXT` as read at boot; `None` without a card.
 pub static BOOT_CONFIG: Signal<CriticalSectionRawMutex, Option<String>> = Signal::new();
@@ -159,8 +167,10 @@ pub fn status_line() -> String {
     let clock = if clock_set() { "clock set" } else { "no clock" };
     match STATE.load(Ordering::Relaxed) {
         STATE_RECORDING => format!(
-            "Recording to R{session:04}_{part:02}.T3R, {} kB this session, {dropped} dropped, {clock}",
-            bytes / 1024
+            "Recording to R{session:04}_{part:02}.T3R, {} kB this session, {dropped} dropped, \
+            longest stall {} ms, {clock}",
+            bytes / 1024,
+            MAX_STALL_US.load(Ordering::Relaxed) / 1000,
         ),
         STATE_OFF => format!("Recording off (card ok), {clock}"),
         STATE_ERROR => "SD card error, retrying".into(),
@@ -181,10 +191,30 @@ pub fn status_message() -> Vec<u8> {
     msg
 }
 
-type Card = SdCard<ExclusiveDevice<Spi<'static, Blocking>, Output<'static>, Delay>, Delay>;
+type Card = SdCard<ExclusiveDevice<Spi<'static, Blocking>, HeldLow, NoDelay>, Delay>;
+
+/// embedded-sdmmc makes every byte its own SPI transaction, so a real chip select would go high
+/// between the bytes of a command and its response, which cards don't answer properly. The
+/// card is alone on its bus, so its chip select is just held low and the driver gets this.
+struct HeldLow;
+
+impl ErrorType for HeldLow {
+    type Error = core::convert::Infallible;
+}
+
+impl OutputPin for HeldLow {
+    fn set_low(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn set_high(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
 type Volumes = embedded_sdmmc::VolumeManager<Card, FatClock, 4, 4, 1>;
 type Error = embedded_sdmmc::Error<SdCardError>;
 type Dir<'a> = embedded_sdmmc::Directory<'a, Card, FatClock, 4, 4, 1>;
+type File<'a> = embedded_sdmmc::File<'a, Card, FatClock, 4, 4, 1>;
 
 /// File times: the real local time once a client has sent it.
 struct FatClock;
@@ -195,7 +225,7 @@ impl TimeSource for FatClock {
         let Some(clock) = CLOCK.lock(|c| c.get()) else {
             return fallback;
         };
-        let elapsed_ms = (Instant::now().as_micros() - clock.instant_us) / 1000;
+        let elapsed_ms = Instant::now().as_micros().saturating_sub(clock.instant_us) / 1000;
         let local_ms = clock.unix_ms as i64 + elapsed_ms as i64 + clock.tz_min as i64 * 60_000;
         let secs = local_ms.div_euclid(1000);
         let (y, m, d) = civil_from_days(secs.div_euclid(86_400));
@@ -226,19 +256,21 @@ fn civil_from_days(days: i64) -> (i64, u8, u8) {
 }
 
 #[embassy_executor::task]
-pub async fn run(spi: Spi<'static, Blocking>, cs: Output<'static>, mut led: Output<'static>) {
-    let device = ExclusiveDevice::new(spi, cs, Delay::new()).expect("sd device");
+pub async fn run(spi: Spi<'static, Blocking>, mut cs: Output<'static>, mut led: Output<'static>) {
+    let device = ExclusiveDevice::new_no_delay(spi, HeldLow).expect("sd device");
     let mut card = Some(SdCard::new(device, Delay::new()));
     let mut booted = false;
     loop {
         let c = card.take().unwrap();
         c.mark_card_uninit();
+        cs.set_high();
         c.spi(|dev| {
             let bus = dev.bus_mut();
             let _ = bus.apply_config(&SpiConfig::default().with_frequency(Rate::from_khz(400)));
             // The card wants 74+ clocks with chip select high before the first command.
             let _ = bus.write(&[0xff; 10]);
         });
+        cs.set_low();
         let (result, c) = match c.num_bytes() {
             Ok(card_bytes) => {
                 c.spi(|dev| {
@@ -345,10 +377,7 @@ async fn session(
                     QUEUED.fetch_sub(record.msg.len(), Ordering::Relaxed);
                     put_record(&mut buf, record.t_us, &record.msg);
                     if buf.len() >= CHUNK {
-                        file.write(&buf)?;
-                        written += buf.len() as u32;
-                        BYTES.fetch_add(buf.len() as u32, Ordering::Relaxed);
-                        buf.clear();
+                        written += write_out(&file, &mut buf).await?;
                     }
                 }
                 Either3::Second(config) => write_config(&root, &config)?,
@@ -363,11 +392,8 @@ async fn session(
                         link::finish(&mut msg);
                         put_record(&mut buf, Instant::now().as_micros(), &msg);
                     }
-                    file.write(&buf)?;
-                    written += buf.len() as u32;
-                    BYTES.fetch_add(buf.len() as u32, Ordering::Relaxed);
-                    buf.clear();
-                    file.flush()?;
+                    written += write_out(&file, &mut buf).await?;
+                    stall("flush", || file.flush())?;
                     led.set_high();
                     Timer::after(Duration::from_millis(20)).await;
                     led.set_low();
@@ -383,6 +409,30 @@ async fn session(
         info!("Closed {name}, {written} bytes");
         PART.fetch_add(1, Ordering::Relaxed);
     }
+}
+
+/// Writes and empties `buf`, a block at a time with the other tasks running in between.
+async fn write_out(file: &File<'_>, buf: &mut Vec<u8>) -> Result<u32, Error> {
+    for block in buf.chunks(512) {
+        stall("write", || file.write(block))?;
+        BYTES.fetch_add(block.len() as u32, Ordering::Relaxed);
+        embassy_futures::yield_now().await;
+    }
+    let len = buf.len() as u32;
+    buf.clear();
+    Ok(len)
+}
+
+/// Runs a blocking card operation, keeping track of the longest and logging slow ones.
+fn stall<T>(what: &str, op: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+    let start = Instant::now();
+    let result = op();
+    let us = start.elapsed().as_micros() as u32;
+    MAX_STALL_US.fetch_max(us, Ordering::Relaxed);
+    if us > SLOW_US {
+        warn!("SD {what} took {} ms", us / 1000);
+    }
+    result
 }
 
 fn put_record(buf: &mut Vec<u8>, t_us: u64, msg: &[u8]) {

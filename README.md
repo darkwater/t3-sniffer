@@ -48,7 +48,7 @@ With a FAT-formatted microSD card in the slot, everything the sniffer would send
 - One session per power-on: `R<session>_<part>.T3R`, a new part every 64 MB.
 - Buffered and written every 5 s (the LED flashes on each write); pulling the power loses at most the last 5 s.
 - Timestamps are time since boot. Real time comes from the phone: the page sends it on every connect, and it applies to the whole session, also backwards. So connect the phone at least once while it runs (at the start or before switching it off), or that session only has relative times.
-- The card and the OLED are handled on the second core, so card writes and screen updates never hold up the radio.
+- The screen is drawn by a task of its own, so modes don't wait for it. Card writes go out one 512-byte block at a time (~1 ms each at 20 MHz) between the other work; the card occasionally takes longer, which `rec` reports as the longest stall. Everything runs on one core: this ESP32 revision corrupts peripheral reads when both cores are busy (erratum CPU-3.10).
 - Reading it: `python3 -I tools/rec.py <card or files>` for a summary per session, `--text` / `--jsonl` for everything, `--log … | python3 tools/buva/decode.py /dev/stdin` for Buva frames. Format: `firmware/sniffer/src/record.rs`.
 
 ## Sniffer commands

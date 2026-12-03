@@ -11,28 +11,27 @@ State and working agreements for this repo, written 2026-12-02 so work can resum
 - Raw capture logs stay local (`captures/` is gitignored); never commit them.
 - Report results in terms of what the device does, not code.
 
-## Hardware (on the original host)
+## Hardware
 
-- Two LilyGO T3 LoRa32 V1.6.1 boards (ESP32 rev v1.1, SX1276 868 MHz), CH9102 USB-serial:
-  - `usb-1a86_USB_Single_Serial_5968018643-if00`: **the sniffer** (this repo). BLE address `F0:24:F9:B3:CE:FC`.
-  - `usb-1a86_USB_Single_Serial_5968018703-if00`: runs the **somfy** firmware from the separate `esp-somfy` repo and holds paired blind identities in flash. **Never flash this repo to it, never erase its flash.**
-- The host had a Bluetooth adapter usable with `bluetoothctl` for testing the BLE link without a phone.
+- LilyGO T3 LoRa32 V1.6.1 (ESP32 rev v1.1, SX1276 868 MHz), CH9102 USB-serial: `/dev/serial/by-id/usb-1a86_USB_Single_Serial_5968018643-if00`, BLE address `F0:24:F9:B3:CE:FC`. 4 GB microSD card in its slot. Only flash the board with that serial number.
+- Plug it into a laptop port: the user's USB-C dock had a hub chip wedge on 2026-12-03 (fixed by power-cycling the dock).
+- The host has a Bluetooth adapter usable with `bluetoothctl` for testing the BLE link without a phone.
 - Toolchain: `. ~/export-esp.sh` (espup) before building; `espflash` for flashing.
 
 ## Where things stand
 
 Done:
-- Sniffer modes `sweep`, `raw`, `iohome` (from esp-somfy), now also controllable over BLE.
+- Sniffer modes `sweep`, `raw`, `iohome`, also controllable over BLE.
 - BLE link (`firmware/sniffer/src/ble.rs`, `link.rs`): tested end to end with bluetoothctl (connect, MTU 251, subscribe, commands, mode/spectrum/log messages). Capture messages over BLE were only verified with synthetic data.
 - Phone UI `web/index.html` for Bluefy (iOS browser with Web Bluetooth): spectrum + waterfall, raw captures with waveform and live Buva decoding, iohome frames, log. Parser checked against recorded notifications; **not yet run in a real browser or on the phone.**
 - Web page tested on the iPhone in Bluefy (2026-12-02): works.
-- SD card recording (`record.rs`, `oled.rs`, `tools/rec.py`), written 2026-12-03 **without hardware at hand: built and clippy-clean, never run.** Second core (esp-rtos `start_second_core`) runs an executor with the SD writer and the OLED task. The user put a 4 GB card in the sniffer.
+- SD card recording (`record.rs`, `oled.rs`, `tools/rec.py`): works on the board (4 GB card, 20 MHz, minutes-long runs without errors). Not yet tested: phone clock sync, `CONFIG.TXT` replay, card pulled mid-run, a 2 h battery run.
 - `docs/protocols.md`: survey of what's receivable on 863–870 MHz in NL, with preset ideas.
 
 Hosting: `web/` is deployed to GitHub Pages at https://darkwater.github.io/t3-sniffer/ by `.github/workflows/pages.yml` on every push to master touching `web/` (repo `darkwater/t3-sniffer` is public). `test-buva.mjs` is not deployed.
 
 Next steps:
-1. Flash and test SD recording on the board: card detected at boot, files appear, `CONFIG.TXT` replay, clock record after connecting the phone, LED flash, card pulled/reinserted, a 2 h battery run, `tools/rec.py` on the result. Check raw captures still look right with core 1 busy.
+1. Finish testing SD recording: clock record after connecting the phone, `CONFIG.TXT` replay, card pulled/reinserted, a 2 h battery run, `tools/rec.py` on the result. Watch the `SD … took N ms` warnings: one stall of 274 ms was seen.
 2. A `lora` mode: SX1276 LoRa receive, one SF/BW/sync at a time, then CAD scanning across SF7–12. Presets from `docs/protocols.md` (LoRaWAN 868.1/.3/.5 sync 0x34, RX2 869.525 inverted IQ, Meshtastic 869.525 SF11/BW250 sync 0x2B, MeshCore 869.618 SF8/BW62.5).
 3. FSK packet-mode presets (wM-Bus T1/C1 on 868.95, weather stations on 868.3 sync 2DD4, Itho, Z-Wave), with decoders in the page.
 4. Buva (paused, see README "Buva RF"): measure FSK deviation from the panel's 60 s refresh; transmitting `set 4` needs the user's permission first.
@@ -48,6 +47,9 @@ Next steps:
 - bluetoothctl output is full of `\r`, `\x1b[K` and other escapes; strip them before grepping. Recipe: `scan le`, `connect F0:24:F9:B3:CE:FC`, `menu gatt`, `select-attribute a523ce9b-1af4-4038-a1af-2c44469fac40`, `notify on`, then select `…ac3f` and `write "0x.. 0x.."` with the command's ASCII bytes.
 - Raw capture disables interrupts for up to 500 ms per capture; BLE survived this in testing (captures are usually ~5 ms).
 - embedded-sdmmc 0.9's `VolumeManager::device()` returns the time source type, not the closure's: unusable. Initialize the card (`num_bytes()`) and set the SPI clock on the `SdCard` before building the `VolumeManager`.
+- **Don't use the second core.** The board is ESP32 rev v1.1, which has erratum CPU-3.10: a peripheral read on one core can return garbage while the other core reads DPORT registers (0x3FF0_0000–0x3FF1_EFFF, e.g. interrupt status). esp-hal has no workaround. With the SD writer on core 1 this showed up as SD CRC errors and esp-hal `Delay` panicking ("Sub failed", the timer read going backwards); on core 0 it would silently corrupt radio reads.
+- embedded-sdmmc 0.9 makes every byte its own `SpiDevice` transaction, so chip select toggled between command and response and the card answered CMD0 with garbage (`Got response: 5`). The card's CS is held low by hand; the driver gets a dummy pin.
+- `tools/bootlog.py` closing the port resets the board, so a following `console.py` sees a fresh boot. To run and then send a command, do both in one session.
 - The capture message header is 20 bytes; the web page used 25 as the pulse offset until 2026-12-03.
 - Any incompatible change to link messages or commands: bump `PROTOCOL` in `link.rs` and `web/protocol.js` together (the page warns on mismatch). The page is deployed on push, the firmware only when flashed, so they drift.
 - The repo has two Cargo workspaces: host (`screen`) at the root, xtensa (`firmware/`). Host checks: `cargo +nightly build -p screen`; JS: `node web/test-buva.mjs …` (see README).

@@ -1,6 +1,7 @@
-//! The OLED, driven from the second core: modes hand over what to show with [`show`] and carry
-//! on; drawing and the ~25 ms I2C flush happen there, never in the way of the radio. If screens
-//! come faster than they can be drawn, only the latest is shown.
+//! The OLED, in a task of its own: modes hand over what to show with [`show`] and carry on. The
+//! ~25 ms I2C flush is interrupt driven, so other tasks run meanwhile; drawing into the buffer
+//! is the only CPU time it takes. If screens come faster than they can be drawn, only the
+//! latest is shown.
 
 #![allow(clippy::large_stack_frames, reason = "the display driver's futures are large")]
 

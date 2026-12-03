@@ -10,7 +10,7 @@
 //! `web/` talks to it. With a microSD card in, everything is also recorded (see [`record`]), and
 //! the mode is kept for the next boot.
 //!
-//! The second core does the slow, blocking parts: the SD card and the OLED.
+//! Only one core is used; see the comment in [`main`] for why.
 //!
 //! Everything here only receives on 868 MHz; BLE (2.4 GHz) is the only transmitter in use.
 
@@ -33,11 +33,7 @@ use core::{pin::pin, sync::atomic::Ordering};
 use embassy_futures::select::{Either3, select3};
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use esp_backtrace as _;
-use esp_hal::{
-    gpio::{Input, InputConfig},
-    system::Stack,
-};
-use esp_rtos::embassy::Executor;
+use esp_hal::gpio::{Input, InputConfig};
 use esp_println::println;
 use log::info;
 use screen::Screen;
@@ -46,7 +42,6 @@ use t3::{
     console::LineReader,
     sx1276::{Modulation, RadioConfig},
 };
-use static_cell::{ConstStaticCell, StaticCell};
 
 use crate::{
     link::Put,
@@ -108,15 +103,11 @@ async fn main(spawner: Spawner) -> ! {
     spawner.spawn(ble::run(board.bt).expect("BLE task"));
     spawner.spawn(status().expect("status task"));
 
-    static CORE1_STACK: ConstStaticCell<Stack<16384>> = ConstStaticCell::new(Stack::new());
-    let (display, sd_spi, sd_cs, led) = (board.display, board.sd_spi, board.sd_cs, board.led);
-    esp_rtos::start_second_core(board.cpu_ctrl, board.from_cpu_intr1, CORE1_STACK.take(), move || {
-        static EXECUTOR: StaticCell<Executor> = StaticCell::new();
-        EXECUTOR.init(Executor::new()).run(|spawner| {
-            spawner.spawn(oled::run(display).expect("display task"));
-            spawner.spawn(record::run(sd_spi, sd_cs, led).expect("recorder task"));
-        });
-    });
+    // All on this core: on ESP32 revisions before v3.0, peripheral reads on one core can come back
+    // corrupted while the other core reads system registers (erratum CPU-3.10), which esp-hal
+    // doesn't work around. Seen as SD card CRC errors with the recorder on the second core.
+    spawner.spawn(oled::run(board.display).expect("display task"));
+    spawner.spawn(record::run(board.sd_spi, board.sd_cs, board.led).expect("recorder task"));
 
     println!("{HELP}");
     let mut mode = Mode::Sweep(SweepConfig::DEFAULT);
