@@ -122,6 +122,10 @@ const FOLLOW_MAX: Duration = Duration::from_secs(10);
 /// long; after a successful follow, this long.
 const FOLLOW_GIVE_UP: Duration = Duration::from_secs(60);
 const FOLLOW_AGAIN: Duration = Duration::from_secs(10);
+/// After a follow without packets, no follow on a channel without learned settings for this
+/// long, whatever the channel: the survey is deaf to everything else while following, and
+/// noise or other modulations can look like chirps several times a minute.
+const FOLLOW_PAUSE: Duration = Duration::from_secs(15);
 /// Where LoRa usually is: the EU868 LoRaWAN channels, Meshtastic and MeshCore.
 const LORA_CHANNELS: [u32; 10] = [
     868_100_000, 868_300_000, 868_500_000, 867_100_000, 867_300_000, 867_500_000, 867_700_000,
@@ -132,10 +136,17 @@ const LORA_SYNCS: [u8; 3] = [0x34, 0x12, 0x2B];
 
 /// Per channel: settings that worked, or how many combinations have been tried, and when it
 /// may be followed next.
-#[derive(Default)]
 struct Follow {
     channels: Vec<FollowChannel>,
+    /// No follows on unlearned channels before this; see [`FOLLOW_PAUSE`].
+    paused_until: Instant,
     lora: lora::Counter,
+}
+
+impl Default for Follow {
+    fn default() -> Self {
+        Self { channels: Vec::new(), paused_until: Instant::MIN, lora: lora::Counter::default() }
+    }
 }
 
 struct FollowChannel {
@@ -380,7 +391,7 @@ impl Survey<'_, '_> {
             }
         };
         let state = &mut self.follow.channels[index];
-        if now < state.next {
+        if now < state.next || (state.learned.is_none() && now < self.follow.paused_until) {
             return;
         }
         let config = match state.learned {
@@ -436,6 +447,8 @@ impl Survey<'_, '_> {
         if good > 0 {
             state.learned = Some(config);
             state.next = Instant::now() + FOLLOW_AGAIN;
+        } else {
+            self.follow.paused_until = Instant::now() + FOLLOW_PAUSE;
         }
         crate::say!("Followed LoRa at {} MHz: {good} good packets", Mhz6(channel));
         fsk_init(self.radio, &self.config);
