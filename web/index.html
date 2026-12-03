@@ -369,13 +369,15 @@ function onMode(command) {
   $("cap-panel").classList.toggle("hidden", kind !== "raw" && kind !== "survey");
   $("frame-panel").classList.toggle("hidden", kind !== "iohome");
   $("lora-panel").classList.toggle("hidden", kind !== "lora");
-  if (kind === "lora") {
-    const presets = { meshtastic: ["869.525", "11", "250", "2b"], meshcore: ["869.618", "8", "62.5", "12"], lorawan: ["868.1", "7", "125", "34"] };
-    [$("lora-freq").value, $("lora-sf").value, $("lora-bw").value, $("lora-sync").value] = presets[args[0]] ?? args;
+  if (kind === "lora" || kind === "survey") {
     $("lora-list").replaceChildren();
     loraCount = 0;
     loraJunk = 0;
     $("lora-count").textContent = "";
+  }
+  if (kind === "lora") {
+    const presets = { meshtastic: ["869.525", "11", "250", "2b"], meshcore: ["869.618", "8", "62.5", "12"], lorawan: ["868.1", "7", "125", "34"] };
+    [$("lora-freq").value, $("lora-sf").value, $("lora-bw").value, $("lora-sync").value] = presets[args[0]] ?? args;
   }
   if (kind === "sweep" || kind === "survey") {
     const p = kind === "sweep" ? "sw" : "sv";
@@ -653,11 +655,13 @@ async function onLora(p) {
   else loraCount++;
   $("lora-count").textContent = `(${loraCount}${loraJunk ? `, ${loraJunk} with CRC errors not shown` : ""})`;
   if (p.crc !== "ok") return;
+  $("lora-panel").classList.remove("hidden"); // survey shows it once it has followed something
   const item = document.createElement("div");
   item.className = "item";
   const head = document.createElement("div");
   head.className = "head mono";
-  head.innerHTML = `<b>#${p.count}</b><span>${(p.timeMs / 1000).toFixed(1)} s</span><span>${p.rssi} dBm</span>` +
+  head.innerHTML = `<b>#${p.count}</b><span>${(p.timeMs / 1000).toFixed(1)} s</span>` +
+    `<b>${(p.freqHz / 1e6).toFixed(3)} SF${p.sf}/${p.bwHz / 1000}</b><span>${p.rssi} dBm</span>` +
     `<span>SNR ${p.snr.toFixed(1)}</span><span>${p.bytes.length} bytes</span><span class="dim">CR 4/${p.cr}</span>` +
     `<span class="${p.crc === "ok" ? "ok" : p.crc === "BAD" ? "bad" : "dim"}">CRC ${p.crc}</span>`;
   item.append(head);

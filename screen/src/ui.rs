@@ -76,6 +76,8 @@ pub struct Capture {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoraPacket {
     pub count: u32,
+    pub freq_hz: u32,
+    pub sf: u8,
     pub rssi: i16,
     /// Quarter dB.
     pub snr_q: i8,
@@ -216,6 +218,14 @@ impl Ui {
                 if packet.good {
                     self.lora_good += 1;
                     self.count_activity(now_ms);
+                    // In survey, a LoRa packet it followed is a catch on the waterfall too.
+                    if let Some(x) = self.column(packet.freq_hz) {
+                        self.pending_marks |= 1u128 << x;
+                        if let Some(row) = self.rows.front_mut() {
+                            row.marks |= 1u128 << x;
+                        }
+                        self.ping = Some((x as i32, now_ms));
+                    }
                     self.lora = Some((packet, now_ms));
                 } else {
                     self.lora_junk += 1;
@@ -616,6 +626,13 @@ impl Ui {
             }
         };
         match info.kind {
+            ModeKind::Survey
+                if self.lora.as_ref().map(|(_, at)| *at)
+                    > self.last_capture.as_ref().map(|(_, at)| *at) =>
+            {
+                let (p, at) = self.lora.as_ref().unwrap();
+                format!("LoRa {} SF{} {}B {} {}", mhz3(p.freq_hz), p.sf, p.len, p.rssi, age(*at))
+            }
             ModeKind::Survey | ModeKind::Raw => match &self.last_capture {
                 Some((c, at)) => {
                     let rate = if c.symbol_us > 0 { format!(" {}", baud(c.symbol_us)) } else { String::new() };

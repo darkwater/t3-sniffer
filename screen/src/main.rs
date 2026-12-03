@@ -157,6 +157,8 @@ fn main() {
             ui.apply(
                 Event::Lora(LoraPacket {
                     count: i,
+                    freq_hz: 869_525_000,
+                    sf: 11,
                     rssi: -120,
                     snr_q: -48,
                     good: false,
@@ -172,6 +174,8 @@ fn main() {
         ui.apply(
             Event::Lora(LoraPacket {
                 count: 4,
+                freq_hz: 869_525_000,
+                sf: 11,
                 rssi: -97,
                 snr_q: 21,
                 good: true,

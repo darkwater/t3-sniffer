@@ -47,8 +47,10 @@ def version(path):
     """The file format: 1, or 2 since captures carry their frequency."""
     with open(path, "rb") as f:
         head = f.read(8)
+    if len(head) < 8:
+        raise ValueError("empty")
     if not head.startswith(MAGIC) or head[5] not in (1, 2):
-        raise ValueError(f"{path}: not a sniffer recording (or a newer format)")
+        raise ValueError("not a sniffer recording (or a newer format)")
     return head[5]
 
 
@@ -123,7 +125,11 @@ def sessions(paths):
         files += sorted(path.glob("*.[Tt]3[Rr]")) if path.is_dir() else [path]
     out = {}
     for f in files:
-        first = next(records(f), None)
+        try:
+            first = next(records(f), None)
+        except ValueError as e:  # empty or cut short before the header (a card error)
+            print(f"skipping {f}: {e}", file=sys.stderr)
+            continue
         if first and first[1] == 0x05:
             s = decode(0x05, first[2])
             key, part = s["session"], s["part"]

@@ -48,6 +48,7 @@ The default mode, for carrying the board around and seeing what's there. It watc
 - Captures miss the first few ms of a burst. Repeats get captured again (each step rests 50 ms after a capture, 2 s after one that ran into the 500 ms limit).
 - Per-step floors rise slowly, so a transmitter that's always on stops triggering after a while.
 - FSK demodulation only: OOK signals are recorded with frequency, strength and duration, but their pulses are noise.
+- LoRa is recognised by its pattern in the FSK pulses (most longer pulses around half a symbol, from the chirps sweeping across the slicer) and followed: the radio switches to LoRa on the nearest standard channel with a spreading factor and bandwidth that fit the symbol time, LoRaWAN's sync word first, and listens for 3 s (up to 10 s while packets keep coming). Settings that worked are remembered per channel; otherwise each follow tries the next combination (other SF/bandwidth, sync `12`, `2b`), and a channel that never worked rests for a minute. Packets are recorded and shown like in `lora`.
 
 ## Display
 

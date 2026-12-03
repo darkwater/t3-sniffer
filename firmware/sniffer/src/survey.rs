@@ -16,19 +16,28 @@
 //!   the frequency, timing, symbol rate and the rest of the frame.
 //! - Captures use FSK demodulation; OOK signals come out as noise in the pulses, but still get
 //!   their frequency, strength and duration recorded.
+//! - LoRa comes out of the FSK demodulator as a telltale pattern: the chirps' sweep crosses
+//!   the slicer about once per symbol, so most longer pulses are around half a symbol long.
+//!   When a capture looks like that, the survey follows it: the radio switches to LoRa on the
+//!   nearest standard channel, with a spreading factor and bandwidth that fit the symbol time
+//!   and the LoRaWAN sync word first, and listens for a few seconds (longer while packets come
+//!   in: such devices tend to send in bursts). Settings that worked are remembered per channel;
+//!   otherwise the next follow there tries the next combination. See [`Follow`].
 //! - The detailed spectrum takes ~60 ms, during which bursts are only seen if they're strong
 //!   enough to stand out in the narrow sweep too, so it's done every [`SPECTRUM_INTERVAL`].
 
 use alloc::{vec, vec::Vec};
 
+use embassy_futures::select::{Either, select};
 use embassy_time::{Duration, Instant, Timer};
 use esp_hal::gpio::Input;
 use t3::{
     board::Radio,
-    sx1276::{DataMode, Modulation, RadioConfig, rx_bw_actual},
+    sx1276::{DataMode, LoraConfig, Modulation, RadioConfig, rx_bw_actual},
 };
 
 use crate::{
+    lora,
     raw::{self, End, MaybeAnalysis},
     sweep::{BINS, DWELL, Mhz6, SweepConfig, median},
 };
@@ -90,10 +99,81 @@ struct Survey<'a, 'd> {
     dio2: &'a mut Input<'d>,
     end_threshold: i16,
     count: u32,
+    follow: Follow,
 }
 
-#[allow(clippy::large_stack_frames, reason = "the capture and its analysis")]
-pub async fn run(config: SweepConfig, radio: &mut Radio, dio2: &mut Input<'_>) -> ! {
+/// Listening to a LoRa transmission the survey noticed: [`FOLLOW`] at first, extended by
+/// [`FOLLOW_MORE`] per good packet, at most [`FOLLOW_MAX`].
+const FOLLOW: Duration = Duration::from_secs(3);
+const FOLLOW_MORE: Duration = Duration::from_secs(2);
+const FOLLOW_MAX: Duration = Duration::from_secs(10);
+/// After a channel's combinations have all been tried without a packet, leave it alone this
+/// long; after a successful follow, this long.
+const FOLLOW_GIVE_UP: Duration = Duration::from_secs(60);
+const FOLLOW_AGAIN: Duration = Duration::from_secs(10);
+/// Where LoRa usually is: the EU868 LoRaWAN channels, Meshtastic and MeshCore.
+const LORA_CHANNELS: [u32; 10] = [
+    868_100_000, 868_300_000, 868_500_000, 867_100_000, 867_300_000, 867_500_000, 867_700_000,
+    867_900_000, 869_525_000, 869_618_000,
+];
+/// LoRaWAN, private (incl. MeshCore), Meshtastic.
+const LORA_SYNCS: [u8; 3] = [0x34, 0x12, 0x2B];
+
+/// Per channel: settings that worked, or how many combinations have been tried, and when it
+/// may be followed next.
+#[derive(Default)]
+struct Follow {
+    channels: Vec<FollowChannel>,
+    lora: lora::Counter,
+}
+
+struct FollowChannel {
+    freq_hz: u32,
+    learned: Option<LoraConfig>,
+    attempts: usize,
+    next: Instant,
+}
+
+/// The symbol time a chirp-looking capture suggests, if it looks like one: most pulses of 60 µs
+/// and up within 35% of their median, which is about half a symbol.
+fn chirp_symbol_us(pulses: &[u32]) -> Option<u32> {
+    let mut long: Vec<u32> = pulses.iter().copied().filter(|&p| p >= 60).collect();
+    if long.len() < 12 {
+        return None;
+    }
+    long.sort_unstable();
+    let median = long[long.len() / 2];
+    let near = long.iter().filter(|&&p| p * 100 >= median * 65 && p * 100 <= median * 135).count();
+    (near * 10 >= long.len() * 6).then_some(median * 2)
+}
+
+/// (SF, bandwidth) pairs whose symbol time is within 35% of `symbol_us`, closest first.
+fn lora_candidates(symbol_us: u32) -> Vec<(u8, u32)> {
+    let mut out: Vec<(u8, u32, u32)> = Vec::new();
+    for bw in [125_000u32, 250_000, 62_500, 500_000] {
+        for sf in 7..=12u8 {
+            let t = ((1u64 << sf) * 1_000_000 / bw as u64) as u32;
+            let diff = t.abs_diff(symbol_us);
+            if diff * 100 <= symbol_us * 35 {
+                out.push((sf, bw, diff));
+            }
+        }
+    }
+    out.sort_by_key(|&(_, _, diff)| diff);
+    out.into_iter().map(|(sf, bw, _)| (sf, bw)).collect()
+}
+
+/// The standard LoRa channel nearest to `freq_hz` if there's one within 150 kHz.
+fn lora_channel(freq_hz: u32) -> u32 {
+    LORA_CHANNELS
+        .iter()
+        .copied()
+        .min_by_key(|c| c.abs_diff(freq_hz))
+        .filter(|c| c.abs_diff(freq_hz) <= 150_000)
+        .unwrap_or(freq_hz)
+}
+
+fn fsk_init(radio: &mut Radio, config: &SweepConfig) {
     radio.init(&RadioConfig {
         freq_hz: config.from_hz,
         modulation: Modulation::Fsk,
@@ -103,6 +183,11 @@ pub async fn run(config: SweepConfig, radio: &mut Radio, dio2: &mut Input<'_>) -
         mode: DataMode::Continuous { agc: false },
     });
     radio.listen();
+}
+
+#[allow(clippy::large_stack_frames, reason = "the capture and its analysis")]
+pub async fn run(config: SweepConfig, radio: &mut Radio, dio2: &mut Input<'_>) -> ! {
+    fsk_init(radio, &config);
 
     let span = config.to_hz - config.from_hz;
     let steps: Vec<u32> = (0..span.div_ceil(WATCH_STEP_HZ))
@@ -115,6 +200,7 @@ pub async fn run(config: SweepConfig, radio: &mut Radio, dio2: &mut Input<'_>) -
         radio,
         dio2,
         count: 0,
+        follow: Follow::default(),
     };
     survey.end_threshold = survey.capture_floor().await + END_MARGIN_DB;
     crate::say!(
@@ -143,7 +229,10 @@ pub async fn run(config: SweepConfig, radio: &mut Radio, dio2: &mut Input<'_>) -
             readings[i] = rssi;
             lowest[i] = lowest[i].min(rssi);
             if floors.above(i, rssi) && Instant::now() >= cooldown[i] {
-                let long = survey.locate_and_capture(freq, WATCH_STEP_HZ).await;
+                let (long, chirp) = survey.locate_and_capture(freq, WATCH_STEP_HZ).await;
+                if let Some((at, symbol_us)) = chirp {
+                    survey.follow_lora(at, symbol_us).await;
+                }
                 cooldown[i] = Instant::now() + if long { COOLDOWN_LONG } else { COOLDOWN };
                 survey.radio.set_continuous(WATCH_BW_HZ, false);
             }
@@ -167,9 +256,10 @@ pub async fn run(config: SweepConfig, radio: &mut Radio, dio2: &mut Input<'_>) -
 
 impl Survey<'_, '_> {
     /// Finds the strongest [`LOCATE_STEP_HZ`] position within `span` around `center` and
-    /// captures there, if it's still on. True if the capture ran into the time limit.
+    /// captures there, if it's still on. Says whether the capture ran into the time limit, and
+    /// where and at what symbol time it looked like LoRa.
     #[allow(clippy::large_stack_frames, reason = "the capture and its analysis")]
-    async fn locate_and_capture(&mut self, center: u32, span: u32) -> bool {
+    async fn locate_and_capture(&mut self, center: u32, span: u32) -> (bool, Option<(u32, u32)>) {
         self.radio.set_continuous(CAPTURE_BW_HZ, false);
         let positions = (span / LOCATE_STEP_HZ).max(1);
         let first = center - (positions - 1) * LOCATE_STEP_HZ / 2;
@@ -190,7 +280,7 @@ impl Survey<'_, '_> {
         let time = Instant::now().as_millis();
         let rssi = self.radio.rssi();
         if rssi < self.end_threshold + raw::HYSTERESIS_DB {
-            return false; // gone already
+            return (false, None); // gone already
         }
         let (radio, dio2, threshold) = (&mut *self.radio, &*self.dio2, self.end_threshold);
         let capture = critical_section::with(|_| raw::capture(radio, dio2, threshold));
@@ -212,7 +302,87 @@ impl Survey<'_, '_> {
         raw::send_capture(best, time as u32, count, rssi, &capture, analysis.0.as_ref());
         let symbol_us = analysis.0.as_ref().map_or(0, |a| a.symbol_us);
         crate::oled::send(raw::display_capture(count, best, rssi, &capture, symbol_us));
-        matches!(capture.end, End::Timeout)
+        let chirp = chirp_symbol_us(&capture.pulses).map(|t| (best, t));
+        (matches!(capture.end, End::Timeout), chirp)
+    }
+
+    /// Listens to what looked like LoRa at `freq_hz`, then goes back to FSK.
+    #[allow(clippy::large_stack_frames, reason = "the packet buffer")]
+    async fn follow_lora(&mut self, freq_hz: u32, symbol_us: u32) {
+        let channel = lora_channel(freq_hz);
+        let now = Instant::now();
+        let index = match self.follow.channels.iter().position(|c| c.freq_hz == channel) {
+            Some(i) => i,
+            None => {
+                self.follow.channels.push(FollowChannel {
+                    freq_hz: channel,
+                    learned: None,
+                    attempts: 0,
+                    next: now,
+                });
+                self.follow.channels.len() - 1
+            }
+        };
+        let state = &mut self.follow.channels[index];
+        if now < state.next {
+            return;
+        }
+        let config = match state.learned {
+            Some(config) => config,
+            None => {
+                let candidates = lora_candidates(symbol_us);
+                let combos = candidates.len() * LORA_SYNCS.len();
+                if combos == 0 {
+                    return;
+                }
+                let n = state.attempts % combos;
+                let (sf, bw_hz) = candidates[n / LORA_SYNCS.len()];
+                state.attempts += 1;
+                if state.attempts.is_multiple_of(combos) {
+                    state.next = now + FOLLOW_GIVE_UP; // tried them all; let it rest
+                }
+                LoraConfig {
+                    freq_hz: channel,
+                    sf,
+                    bw_hz,
+                    cr: 5,
+                    sync: LORA_SYNCS[n % LORA_SYNCS.len()],
+                    preamble: 8,
+                    invert_iq: false,
+                }
+            }
+        };
+        crate::say!(
+            "Following LoRa (symbol ~{symbol_us} µs) at {} MHz: SF{} BW {} Hz sync {:#04x}",
+            Mhz6(channel),
+            config.sf,
+            config.bw_hz,
+            config.sync,
+        );
+        self.radio.init_lora(&config);
+        let start = Instant::now();
+        let mut until = start + FOLLOW;
+        let mut good = 0;
+        loop {
+            let mut buf = [0u8; 256];
+            match select(self.radio.receive_lora(&mut buf), Timer::at(until)).await {
+                Either::First(packet) => {
+                    let payload = &buf[..packet.len];
+                    if lora::report(&config, &packet, payload, &mut self.follow.lora) {
+                        good += 1;
+                        until = (Instant::now() + FOLLOW_MORE).min(start + FOLLOW_MAX);
+                    }
+                }
+                Either::Second(()) => break,
+            }
+        }
+        let state = &mut self.follow.channels[index];
+        if good > 0 {
+            state.learned = Some(config);
+            state.next = Instant::now() + FOLLOW_AGAIN;
+        }
+        crate::say!("Followed LoRa at {} MHz: {good} good packets", Mhz6(channel));
+        fsk_init(self.radio, &self.config);
     }
 
     /// One detailed sweep, like [`sweep`](crate::sweep)'s, into `out`.
