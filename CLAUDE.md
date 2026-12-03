@@ -4,7 +4,7 @@ State and working agreements for this repo, written 2026-12-02 so work can resum
 
 ## Working with the user
 
-- **Claude owns this repo's code and git history.** The user won't read the code: commit finished, working steps without asking, with clean messages. **Ask before pushing or creating a remote.**
+- **Claude owns this repo's code and git history.** The user won't read the code: commit finished, working steps without asking, with clean messages. Pushing to `origin` (github:darkwater/t3-sniffer) is allowed without asking; ask before creating other remotes.
 - **Never install anything on the user's system** (cargo install, espup, pip, packages). Say what's needed and let them run it (`! <cmd>`).
 - **Ask before any 868 MHz transmission** (firmware that keys the SX1276 TX). Receive-only firmware can be built and flashed freely. BLE advertising (2.4 GHz) was accepted as part of the phone UI.
 - Refer to serial ports by `/dev/serial/by-id/…`, never `/dev/ttyACM*` (numbering is unstable; other serial devices are plugged in).
