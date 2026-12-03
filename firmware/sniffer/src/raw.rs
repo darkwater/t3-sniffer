@@ -30,7 +30,7 @@ const MAX_PULSES: usize = 4096;
 const MAX_CAPTURE_US: u32 = 500_000;
 const RSSI_CHECK_US: u32 = 1_000;
 /// The RSSI has to be this far below the threshold, twice in a row, to end a capture.
-const HYSTERESIS_DB: i16 = 3;
+pub const HYSTERESIS_DB: i16 = 3;
 /// Automatic threshold: this far above the median RSSI with nothing transmitting (hopefully).
 const AUTO_MARGIN_DB: i16 = 12;
 /// Pulses shorter than this are ignored when estimating the symbol length (noise glitches).
@@ -58,19 +58,19 @@ impl RawConfig {
     }
 }
 
-enum End {
+pub enum End {
     SignalGone,
     BufferFull,
     Timeout,
 }
 
-struct Capture {
+pub struct Capture {
     /// DIO2 level during the first pulse; they alternate from there.
-    first_level: bool,
+    pub first_level: bool,
     /// Pulse lengths in µs.
-    pulses: Vec<u32>,
-    duration_us: u32,
-    end: End,
+    pub pulses: Vec<u32>,
+    pub duration_us: u32,
+    pub end: End,
 }
 
 #[allow(clippy::large_stack_frames, reason = "the capture and its analysis")]
@@ -133,7 +133,7 @@ pub async fn run(
             capture.duration_us,
         );
         log_pulses(&capture);
-        send_capture(time as u32, count, rssi, &capture, analysis.0.as_ref());
+        send_capture(config.freq_hz, time as u32, count, rssi, &capture, analysis.0.as_ref());
 
         let text = format!(
             "#{count} {rssi}dBm {}ms\n{} pulses\n{analysis:#}",
@@ -155,7 +155,9 @@ async fn noise_floor(radio: &mut Radio) -> i16 {
     samples[samples.len() / 2]
 }
 
-fn capture(radio: &mut Radio, dio2: &Input<'_>, threshold: i16) -> Capture {
+/// Samples DIO2 until the RSSI drops below `threshold` (less [`HYSTERESIS_DB`]), the buffer is
+/// full or [`MAX_CAPTURE_US`] has passed. Call with interrupts off.
+pub fn capture(radio: &mut Radio, dio2: &Input<'_>, threshold: i16) -> Capture {
     let mut pulses = vec![0u32; MAX_PULSES];
     let mut len = 0;
 
@@ -212,14 +214,15 @@ fn capture(radio: &mut Radio, dio2: &Input<'_>, threshold: i16) -> Capture {
     }
 }
 
-fn send_capture(
+pub fn send_capture(
+    freq_hz: u32,
     time_ms: u32,
     count: u32,
     rssi: i16,
     capture: &Capture,
     analysis: Option<&Analysis>,
 ) {
-    let mut msg = link::message(link::CAPTURE, 20 + 2 * capture.pulses.len());
+    let mut msg = link::message(link::CAPTURE, 24 + 2 * capture.pulses.len());
     msg.put_u32(time_ms);
     msg.put_u32(count);
     msg.put_i16(rssi);
@@ -231,6 +234,7 @@ fn send_capture(
     });
     msg.push(capture.first_level as u8);
     msg.put_u32(analysis.map_or(0, |a| a.symbol_us));
+    msg.put_u32(freq_hz);
     for &pulse in &capture.pulses {
         msg.put_u16(pulse.min(u16::MAX as u32) as u16);
     }
@@ -257,13 +261,13 @@ fn log_pulses(capture: &Capture) {
 /// A guess at the symbol length, and how many pulses are how many symbols long. Only 1× and 2×:
 /// Manchester. 1× to many: NRZ. Mostly two lengths that aren't 1:2, or a constant
 /// period: PWM.
-struct Analysis {
-    symbol_us: u32,
+pub struct Analysis {
+    pub symbol_us: u32,
     /// Pulses of 1, 2, 3, 4, 5, and 6+ symbols.
     histogram: [usize; 6],
 }
 
-fn analyze(pulses: &[u32]) -> Option<Analysis> {
+pub fn analyze(pulses: &[u32]) -> Option<Analysis> {
     // The first pulse started before the capture and the last one was cut off.
     let inner = pulses.get(1..pulses.len().saturating_sub(1))?;
 
@@ -317,7 +321,7 @@ impl core::fmt::Display for Analysis {
 }
 
 /// Displays `Option<Analysis>`, with a placeholder for captures too short to analyze.
-struct MaybeAnalysis<'a>(&'a Option<Analysis>);
+pub struct MaybeAnalysis<'a>(pub &'a Option<Analysis>);
 
 impl core::fmt::Display for MaybeAnalysis<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {

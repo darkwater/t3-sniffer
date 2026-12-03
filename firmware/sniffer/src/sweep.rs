@@ -17,13 +17,13 @@ use t3::{
 
 use crate::link::{self, Put};
 
-const BINS: usize = screen::WIDTH as usize;
+pub const BINS: usize = screen::WIDTH as usize;
 /// PLL lock (~100 µs) plus RSSI settling at the narrowest bandwidths used here.
-const DWELL: Duration = Duration::from_micros(400);
+pub const DWELL: Duration = Duration::from_micros(400);
 /// No point drawing faster than this (the flush takes ~25 ms, on the other core).
-const DISPLAY_INTERVAL: Duration = Duration::from_millis(250);
+pub const DISPLAY_INTERVAL: Duration = Duration::from_millis(250);
 /// How often a spectrum goes to the client: enough for a smooth waterfall, little enough for BLE.
-const LINK_INTERVAL: Duration = Duration::from_millis(100);
+pub const LINK_INTERVAL: Duration = Duration::from_millis(100);
 /// A bin this far above the noise floor gets logged.
 const LOG_MARGIN_DB: i16 = 10;
 
@@ -40,11 +40,11 @@ impl SweepConfig {
         to_hz: 870_000_000,
     };
 
-    fn bin_width(&self) -> u32 {
+    pub fn bin_width(&self) -> u32 {
         (self.to_hz - self.from_hz) / BINS as u32
     }
 
-    fn bin_center(&self, bin: usize) -> u32 {
+    pub fn bin_center(&self, bin: usize) -> u32 {
         self.from_hz + self.bin_width() * bin as u32 + self.bin_width() / 2
     }
 }
@@ -63,6 +63,7 @@ pub async fn run(config: SweepConfig, radio: &mut Radio) -> ! {
 
     let mut live = vec![0i16; BINS];
     let mut peak = vec![i16::MIN; BINS];
+    let mut held = Held::new();
     let mut last_display = Instant::MIN;
     let mut last_link = Instant::MIN;
     loop {
@@ -75,10 +76,11 @@ pub async fn run(config: SweepConfig, radio: &mut Radio) -> ! {
         for (peak, &live) in peak.iter_mut().zip(&live) {
             *peak = (*peak).max(live);
         }
+        held.add(&live);
 
         if last_link.elapsed() >= LINK_INTERVAL {
             last_link = Instant::now();
-            send_spectrum(&config, &live);
+            held.send(&config);
         }
 
         let floor = median(&live);
@@ -125,7 +127,29 @@ fn log_signals(config: &SweepConfig, live: &[i16], floor: i16) {
     }
 }
 
-fn send_spectrum(config: &SweepConfig, live: &[i16]) {
+/// The strongest reading per bin since the last [`Held::send`]: sweeps come faster than
+/// [`LINK_INTERVAL`], and sending only the latest would lose short bursts in between.
+pub struct Held(Vec<i16>);
+
+impl Held {
+    pub fn new() -> Self {
+        Self(vec![i16::MIN; BINS])
+    }
+
+    pub fn add(&mut self, live: &[i16]) {
+        for (held, &live) in self.0.iter_mut().zip(live) {
+            *held = (*held).max(live);
+        }
+    }
+
+    /// Sends what was held as a spectrum and starts over.
+    pub fn send(&mut self, config: &SweepConfig) {
+        send_spectrum(config, &self.0);
+        self.0.fill(i16::MIN);
+    }
+}
+
+pub fn send_spectrum(config: &SweepConfig, live: &[i16]) {
     let mut msg = link::message(link::SPECTRUM, 8 + live.len());
     msg.put_u32(config.from_hz);
     msg.put_u32(config.to_hz);
@@ -133,7 +157,7 @@ fn send_spectrum(config: &SweepConfig, live: &[i16]) {
     link::send(msg);
 }
 
-fn median(values: &[i16]) -> i16 {
+pub fn median(values: &[i16]) -> i16 {
     let mut sorted: Vec<i16> = values.to_vec();
     sorted.sort_unstable();
     sorted[sorted.len() / 2]

@@ -14,7 +14,7 @@
 //! | `0x06` | version, first thing a new client gets: `protocol: u16` ([`PROTOCOL`]), then the firmware ([`FIRMWARE`]), UTF-8 |
 //! | `0x05` | session (only in recordings, see [`record`](crate::record)): `session: u16, part: u16, card_bytes: u64`, then the firmware, UTF-8 |
 //! | `0x10` | spectrum: `from_hz: u32, to_hz: u32`, then one `i8` dBm per bin (bin centers)        |
-//! | `0x11` | capture: `time_ms: u32, count: u32, rssi: i16, duration_us: u32, end: u8, first_level: u8, symbol_us: u32` (0: unknown), then one `u16` µs per pulse (capped at 65535) |
+//! | `0x11` | capture: `time_ms: u32, count: u32, rssi: i16, duration_us: u32, end: u8, first_level: u8, symbol_us: u32` (0: unknown), `freq_hz: u32`, then one `u16` µs per pulse (capped at 65535) |
 //! | `0x12` | frame: `time_ms: u32, count: u32`, then the frame bytes                              |
 //!
 //! `end`: 0 signal gone, 1 buffer full, 2 timed out.
@@ -38,8 +38,9 @@ pub const SESSION: u8 = 0x05;
 pub const VERSION: u8 = 0x06;
 
 /// Bumped whenever the messages or commands change incompatibly; the web page checks it.
-/// 1: the first BLE link. 2: SD recording (clock, rec status, `rec`, `time`).
-pub const PROTOCOL: u16 = 2;
+/// 1: the first BLE link. 2: SD recording (clock, rec status, `rec`, `time`). 3: captures carry
+/// their frequency; `survey`.
+pub const PROTOCOL: u16 = 3;
 pub const FIRMWARE: &str = concat!("t3-sniffer ", env!("GIT_REV"));
 pub const SPECTRUM: u8 = 0x10;
 pub const CAPTURE: u8 = 0x11;

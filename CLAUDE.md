@@ -25,13 +25,15 @@ Done:
 - BLE link (`firmware/sniffer/src/ble.rs`, `link.rs`): tested end to end with bluetoothctl (connect, MTU 251, subscribe, commands, mode/spectrum/log messages). Capture messages over BLE were only verified with synthetic data.
 - Phone UI `web/index.html` for Bluefy (iOS browser with Web Bluetooth): spectrum + waterfall, raw captures with waveform and live Buva decoding, iohome frames, log. Parser checked against recorded notifications; **not yet run in a real browser or on the phone.**
 - Web page tested on the iPhone in Bluefy (2026-12-02): works.
-- SD card recording (`record.rs`, `oled.rs`, `tools/rec.py`): works on the board (4 GB card, 20 MHz, minutes-long runs without errors). Not yet tested: phone clock sync, `CONFIG.TXT` replay, card pulled mid-run, a 2 h battery run.
+- SD card recording (`record.rs`, `oled.rs`, `tools/rec.py`): works on the board (4 GB card, 20 MHz, 10 min runs without errors, clock sync from the phone, `CONFIG.TXT` replay). Not yet tested: card pulled mid-run, `tools/rec.py` on a real card.
+- The sniffer task runs in an `InterruptExecutor` (priority 1), so it preempts the SD writer, which blocks for up to ~280 ms when the card is busy. Verified: the sweep wasn't held up during those.
+- `survey` mode (2026-12-03), the default: the user's goal is passively exploring what's on 868 wherever they go, storing as much as practical. Tested only where the board was then (an office? the Buva wasn't in range and almost nothing transmitted), so the capture side has barely been exercised on real traffic.
 - `docs/protocols.md`: survey of what's receivable on 863–870 MHz in NL, with preset ideas.
 
 Hosting: `web/` is deployed to GitHub Pages at https://darkwater.github.io/t3-sniffer/ by `.github/workflows/pages.yml` on every push to master touching `web/` (repo `darkwater/t3-sniffer` is public). `test-buva.mjs` is not deployed.
 
 Next steps:
-1. Finish testing SD recording: clock record after connecting the phone, `CONFIG.TXT` replay, card pulled/reinserted, a 2 h battery run, `tools/rec.py` on the result. Watch the `SD … took N ms` warnings: one stall of 274 ms was seen.
+1. Survey on real traffic (at home: Buva, neighbours): are bursts caught, are the frequencies right, is the floor/margin tuning OK. Then `tools/rec.py` on the card. The user runs it from their phone's battery; the concern for long runs is SD space (fine: ~7–15 MB/h).
 2. A `lora` mode: SX1276 LoRa receive, one SF/BW/sync at a time, then CAD scanning across SF7–12. Presets from `docs/protocols.md` (LoRaWAN 868.1/.3/.5 sync 0x34, RX2 869.525 inverted IQ, Meshtastic 869.525 SF11/BW250 sync 0x2B, MeshCore 869.618 SF8/BW62.5).
 3. FSK packet-mode presets (wM-Bus T1/C1 on 868.95, weather stations on 868.3 sync 2DD4, Itho, Z-Wave), with decoders in the page.
 4. Buva (paused, see README "Buva RF"): measure FSK deviation from the panel's 60 s refresh; transmitting `set 4` needs the user's permission first.
@@ -49,6 +51,8 @@ Next steps:
 - embedded-sdmmc 0.9's `VolumeManager::device()` returns the time source type, not the closure's: unusable. Initialize the card (`num_bytes()`) and set the SPI clock on the `SdCard` before building the `VolumeManager`.
 - **Don't use the second core.** The board is ESP32 rev v1.1, which has erratum CPU-3.10: a peripheral read on one core can return garbage while the other core reads DPORT registers (0x3FF0_0000–0x3FF1_EFFF, e.g. interrupt status). esp-hal has no workaround. With the SD writer on core 1 this showed up as SD CRC errors and esp-hal `Delay` panicking ("Sub failed", the timer read going backwards); on core 0 it would silently corrupt radio reads.
 - embedded-sdmmc 0.9 makes every byte its own `SpiDevice` transaction, so chip select toggled between command and response and the card answered CMD0 with garbage (`Got response: 5`). The card's CS is held low by hand; the driver gets a dummy pin.
+- Long serial log lines lose characters in the middle (seen with 14-element arrays); log short lines when debugging.
+- Survey tuning: RSSI noise readings at fixed gain reach ~12 dB above the per-step floor (which tracks the quietest readings), so the trigger margin is 14 dB. The noise floor reads ~-96 dBm at 27, 100 and 250 kHz alike.
 - `tools/bootlog.py` closing the port resets the board, so a following `console.py` sees a fresh boot. To run and then send a command, do both in one session.
 - The capture message header is 20 bytes; the web page used 25 as the pulse offset until 2026-12-03.
 - Any incompatible change to link messages or commands: bump `PROTOCOL` in `link.rs` and `web/protocol.js` together (the page warns on mismatch). The page is deployed on push, the firmware only when flashed, so they drift.

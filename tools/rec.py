@@ -22,7 +22,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-MAGIC = b"T3REC\x01\x00\x00"
+MAGIC = b"T3REC"  # then the format version, 0, 0
 END = {0: "signal gone", 1: "buffer full", 2: "timed out"}
 KINDS = {
     0x01: "log",
@@ -37,18 +37,30 @@ KINDS = {
 }
 
 
+def version(path):
+    """The file format: 1, or 2 since captures carry their frequency."""
+    with open(path, "rb") as f:
+        head = f.read(8)
+    if not head.startswith(MAGIC) or head[5] not in (1, 2):
+        raise ValueError(f"{path}: not a sniffer recording (or a newer format)")
+    return head[5]
+
+
 def records(path):
-    """(t_us, kind, payload) for each record in one file; stops at a truncated end."""
+    """(t_us, kind, payload) for each record in one file; stops at a truncated end. Captures in
+    version 1 files get a 0 frequency inserted, so they decode like version 2."""
+    v = version(path)
     data = Path(path).read_bytes()
-    if not data.startswith(MAGIC):
-        raise ValueError(f"{path}: not a sniffer recording")
-    pos = len(MAGIC)
+    pos = 8
     while pos + 11 <= len(data):
         t_us, length = struct.unpack_from("<QH", data, pos)
         if length == 0 or pos + 10 + length > len(data):
             break
         kind = data[pos + 10]
-        yield t_us, kind, data[pos + 11 : pos + 10 + length]
+        payload = data[pos + 11 : pos + 10 + length]
+        if kind == 0x11 and v == 1:
+            payload = payload[:20] + bytes(4) + payload[20:]
+        yield t_us, kind, payload
         pos += 10 + length
 
 
@@ -69,13 +81,12 @@ def decode(kind, p):
         m["from_hz"], m["to_hz"] = struct.unpack_from("<II", p)
         m["dbm"] = list(struct.unpack_from(f"<{len(p) - 8}b", p, 8))
     elif kind == 0x11:
-        (m["time_ms"], m["count"], m["rssi"], m["duration_us"], end, first, m["symbol_us"]) = (
-            struct.unpack_from("<IIhIBBI", p)
-        )
+        (m["time_ms"], m["count"], m["rssi"], m["duration_us"], end, first, m["symbol_us"],
+         m["freq_hz"]) = struct.unpack_from("<IIhIBBII", p)
         m["end"] = END.get(end, end)
         m["first_level"] = first
-        n = (len(p) - 20) // 2
-        m["pulses_us"] = list(struct.unpack_from(f"<{n}H", p, 20))
+        n = (len(p) - 24) // 2
+        m["pulses_us"] = list(struct.unpack_from(f"<{n}H", p, 24))
     elif kind == 0x12:
         m["time_ms"], m["count"] = struct.unpack_from("<II", p)
         m["bytes"] = p[8:].hex()

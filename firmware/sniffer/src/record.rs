@@ -57,7 +57,9 @@ use log::{info, warn};
 
 use crate::link::{self, Put};
 
-pub const MAGIC: &[u8; 8] = b"T3REC\x01\0\0";
+/// The last byte but two is the format version: 1 until captures carried their frequency
+/// (protocol 3), 2 since.
+pub const MAGIC: &[u8; 8] = b"T3REC\x02\0\0";
 const PART_MAX: u32 = 64 * 1024 * 1024;
 const FLUSH: Duration = Duration::from_secs(5);
 /// Write to the card in pieces of at least this much (whole blocks are cheapest).

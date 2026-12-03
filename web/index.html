@@ -97,11 +97,17 @@
 
   <section id="controls" class="hidden">
     <div class="tabs" id="tabs">
-      <button data-tab="sweep" class="on">Sweep</button>
+      <button data-tab="survey" class="on">Survey</button>
+      <button data-tab="sweep">Sweep</button>
       <button data-tab="raw">Raw</button>
       <button data-tab="iohome">io-home</button>
     </div>
-    <div data-pane="sweep" class="row">
+    <div data-pane="survey" class="row">
+      <label>From MHz<input id="sv-from" inputmode="decimal" value="863"></label>
+      <label>To MHz<input id="sv-to" inputmode="decimal" value="870"></label>
+      <button id="sv-go" class="primary">Survey</button>
+    </div>
+    <div data-pane="sweep" class="row hidden">
       <label>From MHz<input id="sw-from" inputmode="decimal" value="863"></label>
       <label>To MHz<input id="sw-to" inputmode="decimal" value="870"></label>
       <button id="sw-go" class="primary">Sweep</button>
@@ -122,6 +128,7 @@
       <button id="io-go" class="primary">Listen</button>
     </div>
     <div class="chips" id="presets">
+      <button data-cmd="survey 863 870">Survey 868</button>
       <button data-cmd="sweep 863 870">868 band</button>
       <button data-cmd="sweep 868 869">868–869</button>
       <button data-cmd="sweep 869.3 869.8">869.4–869.65</button>
@@ -328,17 +335,21 @@ function onMode(command) {
   $("mode").textContent = `Running: ${command}`;
   const [kind, ...args] = command.split(/\s+/);
   showTab(kind);
-  $("spec-panel").classList.toggle("hidden", kind !== "sweep");
-  $("cap-panel").classList.toggle("hidden", kind !== "raw");
+  $("spec-panel").classList.toggle("hidden", kind !== "sweep" && kind !== "survey");
+  $("cap-panel").classList.toggle("hidden", kind !== "raw" && kind !== "survey");
   $("frame-panel").classList.toggle("hidden", kind !== "iohome");
-  if (kind === "sweep") {
-    [$("sw-from").value, $("sw-to").value] = args;
+  if (kind === "sweep" || kind === "survey") {
+    const p = kind === "sweep" ? "sw" : "sv";
+    [$(`${p}-from`).value, $(`${p}-to`).value] = args;
     resetSpectrum();
-  } else if (kind === "raw") {
+  }
+  if (kind === "raw") {
     $("raw-freq").value = args[0];
     $("raw-mod").value = args[1];
     $("raw-bw").value = args[2];
     $("raw-thr").value = args[3] ?? "";
+  }
+  if (kind === "raw" || kind === "survey") {
     $("captures").replaceChildren();
     captureCount = 0;
     $("cap-count").textContent = "";
@@ -357,6 +368,7 @@ function showTab(name) {
 
 $("tabs").onclick = (e) => { if (e.target.dataset.tab) showTab(e.target.dataset.tab); };
 $("presets").onclick = (e) => { if (e.target.dataset.cmd) send(e.target.dataset.cmd); };
+$("sv-go").onclick = () => send(`survey ${$("sv-from").value.trim()} ${$("sv-to").value.trim()}`);
 $("sw-go").onclick = () => send(`sweep ${$("sw-from").value.trim()} ${$("sw-to").value.trim()}`);
 $("raw-go").onclick = () => {
   const thr = $("raw-thr").value.trim();
@@ -538,7 +550,8 @@ function onCapture(c) {
   const head = document.createElement("div");
   head.className = "head mono";
   const baud = c.symbolUs ? `${c.symbolUs} µs/sym (~${Math.round(1e6 / c.symbolUs / 1000)} kBd)` : "too short";
-  head.innerHTML = `<b>#${c.count}</b><span>${(c.timeMs / 1000).toFixed(1)} s</span><span>${c.rssi} dBm</span>` +
+  head.innerHTML = `<b>#${c.count}</b><span>${(c.timeMs / 1000).toFixed(1)} s</span>` +
+    (c.freqHz ? `<b>${(c.freqHz / 1e6).toFixed(3)} MHz</b>` : "") + `<span>${c.rssi} dBm</span>` +
     `<span>${c.pulses.length} pulses / ${(c.durationUs / 1000).toFixed(1)} ms</span><span class="dim">${baud}</span>` +
     (c.end ? `<span class="bad">${c.end}</span>` : "");
   item.append(head);

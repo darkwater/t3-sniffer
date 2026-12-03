@@ -211,6 +211,16 @@ impl<SPI: SpiDevice, DIO0: Wait + InputPin> Sx1276<SPI, DIO0> {
         self.write(REG_RX_CONFIG, self.rx_config | RX_RESTART_WITH_PLL_LOCK);
     }
 
+    /// Continuous mode: changes the receiver bandwidth and AGC while listening (much quicker
+    /// than [`Self::init`]), then restarts the receiver like [`Self::retune`].
+    pub fn set_continuous(&mut self, rx_bw_hz: u32, agc: bool) {
+        let rx_bw = rx_bw_register(rx_bw_hz);
+        self.write(REG_RX_BW, rx_bw);
+        self.write(REG_AFC_BW, rx_bw);
+        self.rx_config = if agc { 0x09 } else { 0x00 };
+        self.write(REG_RX_CONFIG, self.rx_config | RX_RESTART_WITH_PLL_LOCK);
+    }
+
     /// Current RSSI in dBm (0.5 dB resolution, truncated). Must be listening.
     pub fn rssi(&mut self) -> i16 {
         -(self.read(REG_RSSI_VALUE) as i16) / 2

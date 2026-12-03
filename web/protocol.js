@@ -5,7 +5,7 @@ export const COMMAND = "a523ce9b-1af4-4038-a1af-2c44469fac3f";
 export const EVENTS = "a523ce9b-1af4-4038-a1af-2c44469fac40";
 
 /** The firmware's `link::PROTOCOL` this page speaks. */
-export const PROTOCOL = 2;
+export const PROTOCOL = 3;
 
 const END = ["", "buffer full", "timed out"];
 const REC_STATES = ["no card", "recording", "off", "card error"];
@@ -85,9 +85,9 @@ export function parse(m) {
       return { type: "spectrum", fromHz, toHz, live };
     }
     case 0x11: {
-      const n = (m.byteLength - 21) >> 1;
+      const n = (m.byteLength - 25) >> 1;
       const pulses = new Uint16Array(n);
-      for (let i = 0; i < n; i++) pulses[i] = v.getUint16(21 + 2 * i, true);
+      for (let i = 0; i < n; i++) pulses[i] = v.getUint16(25 + 2 * i, true);
       return {
         type: "capture",
         timeMs: v.getUint32(1, true),
@@ -97,6 +97,7 @@ export function parse(m) {
         end: END[m[15]] ?? `end ${m[15]}`,
         firstLevel: m[16] !== 0,
         symbolUs: v.getUint32(17, true),
+        freqHz: v.getUint32(21, true),
         pulses,
       };
     }

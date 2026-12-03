@@ -11,7 +11,7 @@ Started from the sniffer in `esp-somfy` (as of `e4a3090`).
 | `screen/` | what the OLED shows: `Screen` (the whole display state) and how it's drawn; previews in the terminal (kitty graphics) |
 | `firmware/` | ESP32 firmware workspace |
 | `firmware/t3/` | T3 board support: `board` (incl. the microSD slot's SPI bus), `sx1276` (radio, FSK/OOK, io-homecontrol or continuous mode), `display`, `console` (serial line input) |
-| `firmware/sniffer/` | the receiver, modes picked on the serial console or over BLE (`ble`, `link`): `sweep` (RSSI across a range, peak hold on the OLED), `raw` (demodulated pulse timings on an RSSI trigger, symbol rate guess), `iohome` (io-homecontrol 1W frames) |
+| `firmware/sniffer/` | the receiver, modes picked on the serial console or over BLE (`ble`, `link`): `survey` (the default: watches the band and captures whatever transmits, with its frequency), `sweep` (RSSI across a range, peak hold on the OLED), `raw` (demodulated pulse timings on an RSSI trigger, symbol rate guess), `iohome` (io-homecontrol 1W frames) |
 | `firmware/ld/` | `esp32-bt-rom.x`: ESP32 ROM symbols the BT controller needs that esp-rom-sys 0.1.5 lacks |
 | `web/` | the phone UI: `index.html` (Web Bluetooth, for Bluefy on iOS), `protocol.js` (BLE message stream), `buva.js` (Buva decoder, port of `tools/buva`) |
 | `docs/protocols.md` | survey of what's on 863–870 MHz in NL and how to receive each |
@@ -41,11 +41,19 @@ The sniffer advertises as `t3-sniffer`. `web/index.html` connects with Web Bluet
 - Testing without a phone: `bluetoothctl`, `menu gatt`, `select-attribute …ac40`, `notify on`.
 - `node web/test-buva.mjs captures/buva/x.log | diff - <(python3 tools/buva/decode.py captures/buva/x.log)` checks the JS decoder against the Python one.
 
+## Survey
+
+The default mode, for carrying the board around and seeing what's there. It watches the range in 500 kHz steps at the receiver's widest bandwidth (a round of 14 steps every ~5 ms, so most bursts of 5 ms and up get noticed), and when a step rises 14 dB above its own noise floor, it locates the signal at 100 kHz resolution and captures it like `raw`, with the frequency. A detailed 128-bin spectrum is taken every 250 ms for the phone and the recording.
+
+- Captures miss the first few ms of a burst. Repeats get captured again (each step rests 50 ms after a capture, 2 s after one that ran into the 500 ms limit).
+- Per-step floors rise slowly, so a transmitter that's always on stops triggering after a while.
+- FSK demodulation only: OOK signals are recorded with frequency, strength and duration, but their pulses are noise.
+
 ## SD card recording
 
 With a FAT-formatted microSD card in the slot, everything the sniffer would send to the phone (log lines, spectra, raw captures, frames, mode changes) is also written to the card, connected or not. The current mode and `rec on|off` are saved to `CONFIG.TXT` on the card and replayed at boot, so: pick a mode from the phone, then power the board from a battery anywhere and it carries on recording that mode.
 
-- One session per power-on: `R<session>_<part>.T3R`, a new part every 64 MB.
+- One session per power-on: `R<session>_<part>.T3R`, a new part every 64 MB. About 7 MB/h while sweeping; a 4 GB card holds hundreds of hours.
 - Buffered and written every 5 s (the LED flashes on each write); pulling the power loses at most the last 5 s.
 - Timestamps are time since boot. Real time comes from the phone: the page sends it on every connect, and it applies to the whole session, also backwards. So connect the phone at least once while it runs (at the start or before switching it off), or that session only has relative times.
 - The screen is drawn by a task of its own, so modes don't wait for it. Card writes go out one 512-byte block at a time (~1 ms each at 20 MHz) between the other work; the card occasionally takes longer, which `rec` reports as the longest stall. Everything runs on one core: this ESP32 revision corrupts peripheral reads when both cores are busy (erratum CPU-3.10).
@@ -54,6 +62,7 @@ With a FAT-formatted microSD card in the slot, everything the sniffer would send
 ## Sniffer commands
 
 ```
+survey [<from MHz> <to MHz>]         watch the range, capture whatever transmits (default 863-870)
 sweep [<from MHz> <to MHz>]          RSSI sweep (default 863-870)
 raw <MHz> [fsk|ook] [<bw kHz>] [<threshold dBm>]
                                      capture pulses when the RSSI crosses the threshold
