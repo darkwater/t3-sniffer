@@ -27,9 +27,9 @@ Done:
 - Phone UI `web/index.html` for Bluefy (iOS browser with Web Bluetooth): spectrum + waterfall, raw captures with waveform and live Buva decoding, iohome frames, log. Parser checked against recorded notifications; **not yet run in a real browser or on the phone.**
 - `docs/protocols.md`: survey of what's receivable on 863–870 MHz in NL, with preset ideas.
 
-**Open decision (asked, not answered yet): how to host `web/` over HTTPS** (Web Bluetooth needs a secure context). Options offered: (1) public GitHub repo `darkwater/t3-sniffer` + GitHub Pages, (2) first try plain HTTP on the LAN from the dev machine in Bluefy (may be refused), (3) somewhere the user already hosts.
+Hosting: `web/` is deployed to GitHub Pages at https://darkwater.github.io/t3-sniffer/ by `.github/workflows/pages.yml` on every push to master touching `web/` (repo `darkwater/t3-sniffer` is public). `test-buva.mjs` is not deployed.
 
-Next steps after that:
+Next steps:
 1. Test the page on the iPhone in Bluefy; fix whatever breaks (layout, Bluefy quirks, write API).
 2. A `lora` mode: SX1276 LoRa receive, one SF/BW/sync at a time, then CAD scanning across SF7–12. Presets from `docs/protocols.md` (LoRaWAN 868.1/.3/.5 sync 0x34, RX2 869.525 inverted IQ, Meshtastic 869.525 SF11/BW250 sync 0x2B, MeshCore 869.618 SF8/BW62.5).
 3. FSK packet-mode presets (wM-Bus T1/C1 on 868.95, weather stations on 868.3 sync 2DD4, Itho, Z-Wave), with decoders in the page.
